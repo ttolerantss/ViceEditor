@@ -1,27 +1,47 @@
-# ViceEditor
+<p align="center">
+  <img src="assets/hero.webp" alt="Vice Editor" width="100%">
+</p>
 
-A Rockstar Editor-style recorder and editor for GTA VI (build 1.0.2.1 on VODKA / larp), as a VISE plugin.
+# Vice Editor
 
-> **Status (12-22): builds, and is being tested in the game.** The newest changes, listed at the end of DESIGN.md, have only been checked offline.
+**Record your game, then direct it.** Vice Editor is a clip recorder and video editor for the PC-playable build of GTA VI, in the spirit of the Rockstar Editor.
 
-## What it does
+It doesn't capture video. It records what happened: where everyone was, how they moved, the cars, the weather and the sound. Open the clip later and the scene is played back in the game, so you can put the camera anywhere, change your mind, and export when it looks right.
 
-| You asked for | How ViceEditor does it |
-|---|---|
-| A key, or a held controller combo, starts and stops recording; clips are saved with the mod; a prompt shows bottom right like "Detach Trailer" | **F5**, or hold **both sticks pressed in (L3 + R3)** for 0.6 s, toggles recording. While it records, a "Stop Recording" prompt names the key or the buttons to hold, with a REC dot and timer. Clips are saved to `<VISE plugins>\ViceEditor\Clips\*.veclip`, each with the game's sound beside it as a `.wav`. |
-| "ViceEditor" in the pause menu, opening a fullscreen menu like Rockstar Editor's, in GTA VI's style, without Director Mode, Video Gallery and Tutorials | A **Vice Editor** row is added to the pause menu (VISE `register_pause_entry`). It opens a fullscreen menu with *Create New Project / Load Project / Clip Management / Exit ViceEditor*, a description panel and control hints, drawn in the game's pause-menu look (ink panels, white focus rows, pink accent, GTA Art Deco type). |
-| De-render the game behind the menu so it's quicker | While the menus show, the world is frozen (time scale 0), there's no traffic or pedestrians, the minimap is off, and the camera looks at empty sky 300 m up behind the opaque menu, so the game draws very little. |
-| Name a new project and pick clips | Create New Project asks for a name (keyboard) and then lets you tick clips. |
-| Photo mode's camera settings in the same menu style | The project screen has a Photo Studio-style panel top left with tabs **Camera / Effects / Lighting / Clip / Export**: speed, FOV, roll, depth of field, focus distance, aperture, shutter speed (motion blur), shake, aspect ratio, grid, the photo filters with intensity, exposure, contrast, saturation, gamma, shadows, highlights, temperature, tint, vignette, grain, bloom, lens flare, chromatic aberration and mirror. Each row has a one-line description under the panel, and control hints sit bottom right. |
-| Keyframes between camera positions with different transitions; camera and lights tracking the car or the player, or any other target | **K / Y** adds a keyframe at the playhead from wherever you've flown the camera. Transitions are *Cut, Linear, Smooth, Ease In, Ease Out, Spline*. Camera modes are *Free, Look At, Follow, Chase, Mounted*, aimed at any recorded entity (the player, their car, a nearby ped or vehicle). Every setting is keyed too, so focus, FOV and look blend between keys. Lights can be fixed in the world, track a target, or move with the camera. |
-| No distance limit and no camera collision | The camera is a script camera with no collision and no range clamp, and world streaming follows it (`SET_FOCUS_POS_AND_VEL`). |
-| Export to a location and file type of your choice, with optional slow upscaled rendering | **Export** opens a Windows Save dialog. The formats are MP4 (H.264 / H.265), MOV (ProRes 422 HQ), WebM (VP9), GIF and PNG sequence, at 24 / 30 / 60 fps. Rendering is offline and frame by frame, with optional motion-blur sub-frames (4 / 8 / 16) and 1.5x / 2x lanczos upscaling. |
+> **Early release.** Recording, editing and exporting work, but this is a work in progress. See [Known limits](#known-limits) before you rely on it.
+
+## Features
+
+**Record**
+- Press **F5**, or hold **L3 + R3**, to start and stop. A prompt in the bottom right shows that you're recording.
+- Clips keep people's full body movement, clothes, weapons and shots, and vehicles with their parts, paint, lights, wheels, doors and damage. The game's sound is saved beside each clip.
+
+**Edit**
+- Open **Vice Editor** from the pause menu. The menus are drawn in the game's own style.
+- Name a project, pick your clips, and trim and arrange them on a timeline.
+- Fly the camera with no distance limit and no collision.
+- Set keyframes with Cut, Linear, Smooth, Ease In, Ease Out or Spline between them.
+- Let the camera look at, follow, chase or ride along with the player, a car or anyone else in the clip.
+- Photo-mode controls for every shot: FOV, roll, focus distance, aperture, shutter speed, exposure, colour, grain, bloom, vignette, lens effects and filters. All of them can be keyframed.
+- Undo and redo, mouse, keyboard and controller.
+
+**Export**
+- MP4 (H.264 or H.265), MOV (ProRes 422 HQ), WebM (VP9), GIF or a PNG sequence, at 24, 30 or 60 fps, saved wherever you like.
+- Rendered frame by frame, so a slow PC takes longer but drops no frames. Motion blur and 1.5x or 2x upscaling are optional.
+
+## Known limits
+
+- Built for one version of the game, **1.0.2.1**. On another version, features that depend on it turn themselves off.
+- Only the people and vehicles nearest to you are recorded and played back. Traffic farther off can appear late or be missing.
+- Clips recorded before clothes were saved play back with people in other outfits.
+- Lighting tools, explosions, facial animation and tyre marks aren't in yet.
+- Cloth movement, breaking windows, doors and burnout smoke are the newest parts, and still being tested in the game.
 
 ## Requirements
 
-- GTA VI 1.0.2.1 on VODKA / larp, with **VISE 0.9.5** (the version it is tested with). ViceEditor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
-- **ffmpeg.exe** for every video format. PNG sequence works without it. ViceEditor doesn't ship ffmpeg: put `ffmpeg.exe` in `ViceEditor\`, put it on PATH, or set `FfmpegPath=` in `ViceEditor.ini`.
-- **Fonts:** nothing to install. At start ViceEditor reads the GTA Art Deco faces straight out of the game's own `data.rpf` (the Scaleform font library `gfxfontlib_efigs.gfx`), rebuilds them as fonts in memory and uses them for the menus. It only reads the game folder and never writes to it or saves the fonts anywhere. If that fails (another game build), it falls back to any `.ttf` files in `ViceEditor\Fonts\`, then to Segoe UI. Set `GameFolder` or `FontLibOffset` in the ini if needed.
+- GTA VI 1.0.2.1 on VODKA, with **[VISE](https://github.com/letilav0/VISE) 0.9.5 or later**. Vice Editor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
+- **ffmpeg.exe** for every video format. PNG sequence works without it. Vice Editor doesn't ship ffmpeg: put `ffmpeg.exe` in `ViceEditor\`, put it on PATH, or set `FfmpegPath=` in `ViceEditor.ini`.
+- **Fonts:** nothing to install. At start Vice Editor reads the GTA Art Deco faces straight out of the game's own `data.rpf` (the Scaleform font library `gfxfontlib_efigs.gfx`), rebuilds them as fonts in memory and uses them for the menus. It only reads the game folder and never writes to it or saves the fonts anywhere. If that fails (another game build), it falls back to any `.ttf` files in `ViceEditor\Fonts\`, then to Segoe UI. Set `GameFolder` or `FontLibOffset` in the ini if needed.
 - **ReShade is not needed.**
 
 ## Install
@@ -89,14 +109,14 @@ The output is `build\ViceEditor.asi`. `build.bat deploy` also copies it to `%VIS
 | `NativePrompt` | `0` | 1 = the game's own Stop Recording prompt (on a controller its button is A, so the handbrake also stops the recording) |
 | `PromptAction` | `0x5181713D` | the control action the native prompt shows |
 | `PauseIconIndex` | `4` | the pause row's stock icon |
-| `PauseAutoClose` | `1` | close the pause menu after picking ViceEditor |
+| `PauseAutoClose` | `1` | close the pause menu after picking Vice Editor |
 | `EditorKey` | `0` | |
 | `UiBackend` | `0` | 0 = own click-through window over the game (works with frame generation), 1 = VISE's DX12 overlay |
 | `CaptureHookAtStart` | `0` | 1 = hook the frame grab at startup instead of at export |
 | `FfmpegPath` | | |
 | `ExportSettleFrames` | `2` | frames per render step for streaming and TAA to settle |
 
-See [DESIGN.md](DESIGN.md) for how it works and what's still unverified.
+See [DESIGN.md](DESIGN.md) for how it works.
 
 ## Credits and licences
 
@@ -105,4 +125,9 @@ See [DESIGN.md](DESIGN.md) for how it works and what's still unverified.
 - **ScriptHook VI NativeDB** (CC BY 4.0): native ids.
 - **Kerosene** (ACDevkit, MIT): how 1.0.2.1 takes `SET_WEATHER_TYPE`, via Simple Camera.
 - **PEVsufferer's ViceCam**: the approach only. It's GPL-3.0, so none of its code is used.
-- The research behind the UI look and photo-mode variables is in `F:\Projects\viprojects\docs\` (private reference).
+
+See `THIRD_PARTY_NOTICES.txt` for the full notices.
+
+## Legal
+
+Vice Editor is an unofficial fan project. It is not made, endorsed or supported by Rockstar Games or Take-Two Interactive. Grand Theft Auto and Rockstar Editor are their trademarks. No game files are included: you need your own copy of the game.
