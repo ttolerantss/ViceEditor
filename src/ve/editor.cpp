@@ -1,6 +1,7 @@
 // ViceEditor - the editor's screens (see editor.h).
 #include "editor.h"
 #include "basis.h"
+#include "binds.h"
 #include "camera.h"
 #include "capture.h"
 #include "effects.h"
@@ -84,6 +85,16 @@ bool back() {
 }
 bool padConnected() { return input::padInUse(); }
 std::string g(const char *key, const char *pad) { return padConnected() ? pad : key; }
+using binds::Act;
+std::string g(Act a) { return padConnected() ? binds::padLabel(a) : binds::keyLabel(a); }
+std::string g(Act a, Act b) { return g(a) + " " + g(b); }
+std::string moveKeys() { // "WASD"
+  std::string k[] = {binds::keyLabel(Act::Forward), binds::keyLabel(Act::Left), binds::keyLabel(Act::Back), binds::keyLabel(Act::Right)}, s;
+  bool letters = true;
+  for (const std::string &one : k) letters = letters && one.size() == 1;
+  for (const std::string &one : k) s += (s.empty() || letters ? "" : " ") + one;
+  return s;
+}
 
 // ---- State -------------------------------------------------------------------
 enum class Screen { Main, NewName, NewClips, LoadProject, Clips, Project, Busy, Confirm };
@@ -391,8 +402,8 @@ void screenMain() {
   messageLine(px, by + 540.f);
   std::vector<std::pair<std::string, std::string>> hints = {{"Select", g("Enter", "A")}, {"Exit ViceEditor", g("Esc", "B")}};
   if (music::any()) {
-    hints.push_back({g_musicOn ? "Music Off" : "Music On", g("M", "Y")});
-    if (input::keyPressed('M') || input::padPressed(Y) || hit("Music Off") || hit("Music On")) {
+    hints.push_back({g_musicOn ? "Music Off" : "Music On", g(Act::Music)});
+    if (binds::pressed(Act::Music) || hit("Music Off") || hit("Music On")) {
       g_musicOn = !g_musicOn;
       paths::iniSet("MenuMusic", g_musicOn ? "1" : "0");
     }
@@ -471,8 +482,8 @@ void screenNewClips() {
     infoPanel(px, by, W() - px - 96.f, 420.f, c.name.c_str(), b);
   }
   messageLine(px, by + 440.f);
-  hintsBar({{"Create Project", g("Space", "X")}, {"Toggle", g("Enter", "A")}, {"Back", g("Esc", "B")}});
-  if (input::keyPressed(VK_SPACE) || input::padPressed(X) || hit("Create Project")) {
+  hintsBar({{"Create Project", g(Act::CreateProject)}, {"Toggle", g("Enter", "A")}, {"Back", g("Esc", "B")}});
+  if (binds::pressed(Act::CreateProject) || hit("Create Project")) {
     if (!count) { say("Pick at least one clip."); return; }
     Project p;
     p.name = g_nameBuf;
@@ -508,12 +519,12 @@ void screenLoad() {
   }
   int pick = list(names, &dates, bx, by, bw, 11, nullptr, true);
   messageLine(bx, H() - 140.f);
-  hintsBar({{"Delete", g("Del", "X")}, {"Load", g("Enter", "A")}, {"Back", g("Esc", "B")}});
+  hintsBar({{"Delete", g(Act::Delete)}, {"Load", g("Enter", "A")}, {"Back", g("Esc", "B")}});
   if (pick >= 0) {
     Project p;
     if (!loadProject(g_projectList[size_t(pick)].path, p)) { say("That project file couldn't be read."); return; }
     openProject(p);
-  } else if (input::keyPressed(VK_DELETE) || input::padPressed(X) || hit("Delete")) {
+  } else if (binds::pressed(Act::Delete) || hit("Delete")) {
     std::string path = g_projectList[size_t(g_focus)].path, name = g_projectList[size_t(g_focus)].name;
     confirm("Delete the project \"" + name + "\"? It goes to the Recycle Bin.", [path] {
       deleteProject(path);
@@ -567,14 +578,14 @@ void screenClips() {
            c.header.frameCount, c.header.sampleRate);
   infoPanel(px, by, W() - px - 96.f, 300.f, c.name.c_str(), b);
   messageLine(px, by + 320.f);
-  hintsBar({{"Delete", g("Del", "X")}, {"Rename", g("R", "Y")}, {"Back", g("Esc", "B")}});
-  if (input::keyPressed(VK_DELETE) || input::padPressed(X) || hit("Delete")) {
+  hintsBar({{"Delete", g(Act::Delete)}, {"Rename", g(Act::Rename)}, {"Back", g("Esc", "B")}});
+  if (binds::pressed(Act::Delete) || hit("Delete")) {
     std::string path = c.path, name = c.name;
     confirm("Delete the clip \"" + name + "\"? It goes to the Recycle Bin.", [path] {
       deleteClip(path);
       refreshClips();
     });
-  } else if (input::keyPressed('R') || input::padPressed(Y) || hit("Rename")) {
+  } else if (binds::pressed(Act::Rename) || hit("Rename")) {
     renaming = true;
     newName = c.name;
   } else if (back()) {
@@ -811,7 +822,8 @@ void setEditCamera(bool on) {
     saveUndo(""); // so undo can bring this view back
     g_editStep = g_undo.size();
     g_playing = false;
-    say(padConnected() ? "Editing the camera: use the sticks. B when done." : "Editing the camera: WASD and mouse. F or Esc when done.", 4.f);
+    say(padConnected() ? "Editing the camera: use the sticks. B when done."
+                       : "Editing the camera: " + moveKeys() + " and mouse. " + binds::keyLabel(Act::EditCamera) + " or Esc when done.", 4.f);
   } else {
     Step now = stepNow();
     const camtrack::Pose &a = g_undo.empty() ? now.view : g_undo.back().view, &b = now.view;
@@ -918,7 +930,7 @@ void keyframeHere() {
 void deleteKeyHere() {
   ProjectClip *pc = session::pclip();
   int i = pc ? keyAt(*pc, g_t, 0.04f) : -1;
-  if (i < 0) { say("No keyframe here. PgUp / PgDn, or a click on one, goes to it."); return; }
+  if (i < 0) { say("No keyframe here. " + g(Act::PrevKeyframe) + " / " + g(Act::NextKeyframe) + ", or a click on one, goes to it."); return; }
   saveUndo("");
   pc->keys.erase(pc->keys.begin() + i);
   say("Keyframe deleted.", 1.5f);
@@ -953,7 +965,7 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = "Edit Camera";
-      r.desc = "On: the mouse and WASD (or the sticks) move the camera. Off: the mouse is a pointer. (F)";
+      r.desc = "On: the mouse and " + moveKeys() + " (or the sticks) move the camera. Off: the mouse is a pointer. (" + binds::keyLabel(Act::EditCamera) + ")";
       r.value = [] { return std::string(g_editCam ? "On" : "Off"); };
       r.adjust = [](int) { setEditCamera(!g_editCam); };
       r.activate = [] { setEditCamera(!g_editCam); };
@@ -1034,12 +1046,12 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = keyHere() ? "Update Keyframe" : "Add Keyframe";
-      r.desc = "Keep this view at the playhead (K). The camera moves from one keyframe to the next.";
+      r.desc = "Keep this view at the playhead (" + g(Act::AddKeyframe) + "). The camera moves from one keyframe to the next.";
       r.activate = keyframeHere;
       r.noUndo = true; // saves its own
       rows.push_back(r);
       r.label = "Delete Keyframe";
-      r.desc = "Remove the keyframe at the playhead (Delete). PgUp / PgDn go to the previous and next one.";
+      r.desc = "Remove the keyframe at the playhead (" + g(Act::DeleteKeyframe) + "). " + binds::keyLabel(Act::PrevKeyframe) + " / " + binds::keyLabel(Act::NextKeyframe) + " go to the previous and next one.";
       r.value = [pc] {
         int i = pc ? keyAt(*pc, g_t, 0.04f) : -1;
         int all = pc ? int(pc->keys.size()) : 0;
@@ -1798,7 +1810,6 @@ void screenProject() {
   g_export.clip = session::index();
 
   // Tabs: Q/E or LB/RB.
-  bool trig = input::pad().lt > 0.5f || input::pad().rt > 0.5f; // LT+LB / RT+RB jump instead
   // The Lighting tab stays out until it is the Photo Studio's own light system
   // (EditorLights=1 shows our stand-in for testing; it crashed the game on 12-21).
   static const bool s_lights = paths::iniInt("EditorLights", 0) == 1;
@@ -1809,12 +1820,11 @@ void screenProject() {
     g_rowScroll = 0;
   };
   // Undo before anything holds a reference into the project.
-  const bool ctrl = input::keyDown(VK_CONTROL);
-  if ((ctrl && input::keyPressed('Z')) || hit("Undo")) undo(ctrl && input::keyDown(VK_SHIFT));
-  else if (ctrl && input::keyPressed('Y')) undo(true);
+  if (binds::pressed(Act::Undo) || hit("Undo")) undo(false);
+  else if (binds::pressed(Act::Redo)) undo(true);
   pc = session::pclip();
   if (!pc || !session::clip()) { go(Screen::Main); return; }
-  if (input::keyPressed('F') || hit("Edit Camera") || hit("Done")) setEditCamera(!g_editCam);
+  if (binds::pressed(Act::EditCamera) || hit("Edit Camera") || hit("Done")) setEditCamera(!g_editCam);
   if (!g_ptr.down) g_drag = Drag::None;
   if (g_ptr.pressed) {
     g_dragging = g_dragSaved = false;
@@ -1830,8 +1840,8 @@ void screenProject() {
         ++i;
       }
   }
-  if (input::keyPressed('Q') || (!trig && input::padPressed(LB))) stepTab(-1);
-  if (input::keyPressed('E') || (!trig && input::padPressed(RB))) stepTab(1);
+  if (binds::pressed(Act::PrevTab)) stepTab(-1);
+  if (binds::pressed(Act::NextTab)) stepTab(1);
   std::vector<Row> rows = rowsFor(g_tab);
 
   // Rows.
@@ -1892,27 +1902,27 @@ void screenProject() {
   // Timeline: play/pause, scrub, keys.
   const float dur = session::clip()->duration();
   float speed = fmaxf(0.05f, pc->speed);
-  if (input::keyPressed('P') || input::padPressed(X) || hit("Play") || hit("Pause")) {
+  if (binds::pressed(Act::Play) || hit("Play") || hit("Pause")) {
     g_playing = !g_playing;
     if (g_playing && (g_t >= session::end() - 0.01f || g_t < session::start())) g_t = session::start();
   }
   bool scrubbed = false;
-  float scrubStep = input::keyDown(VK_SHIFT) ? 1.f / 60.f : 1.f / 15.f;
-  if (g_rScrubL.step((!ctrl && input::keyDown('Z')) || input::pad().lt > 0.5f)) { g_t -= scrubStep; scrubbed = true; }
-  if (g_rScrubR.step((!ctrl && input::keyDown('C')) || input::pad().rt > 0.5f)) { g_t += scrubStep; scrubbed = true; }
+  float scrubStep = binds::down(Act::ScrubFine) ? 1.f / 60.f : 1.f / 15.f;
+  if (g_rScrubL.step(binds::down(Act::ScrubBack))) { g_t -= scrubStep; scrubbed = true; }
+  if (g_rScrubR.step(binds::down(Act::ScrubForward))) { g_t += scrubStep; scrubbed = true; }
   // Jump to the clip's start / end: [ and ], Home / End, or LT+LB / RT+RB. At a
   // trimmed end already, a second press goes on to the end of the recording.
   const float first = session::first();
-  if (input::keyPressed(VK_OEM_4) || input::keyPressed(VK_HOME) || (input::pad().lt > 0.5f && input::padPressed(LB))) {
+  if (binds::pressed(Act::ClipStart)) {
     g_t = fabsf(g_t - session::start()) < 1e-3f ? first : session::start();
     scrubbed = true;
   }
-  if (input::keyPressed(VK_OEM_6) || input::keyPressed(VK_END) || (input::pad().rt > 0.5f && input::padPressed(RB))) {
+  if (binds::pressed(Act::ClipEnd)) {
     g_t = fabsf(g_t - session::end()) < 1e-3f ? dur : session::end();
     scrubbed = true;
   }
-  if (input::keyPressed(VK_PRIOR) || input::keyPressed(VK_NEXT)) { // previous / next keyframe
-    bool next = input::keyPressed(VK_NEXT);
+  const bool next = binds::pressed(Act::NextKeyframe);
+  if (next || binds::pressed(Act::PrevKeyframe)) {
     float best = next ? 1e9f : -1e9f;
     for (const Keyframe &k : pc->keys)
       if (next ? (k.t > g_t + 0.05f && k.t < best) : (k.t < g_t - 0.05f && k.t > best)) best = k.t;
@@ -2001,28 +2011,30 @@ void screenProject() {
   g_t = clampf(g_t, session::first(), session::clip()->duration());
 
   // Keyframes: K / Y adds (or updates) one at the playhead; Delete / RS removes it.
-  if (input::keyPressed('K') || input::padPressed(Y) || hit("Add Key") || hit("Update Key")) keyframeHere();
-  if (input::keyPressed(VK_DELETE) || input::padPressed(RS) || hit("Delete Key")) deleteKeyHere();
+  if (binds::pressed(Act::AddKeyframe) || hit("Add Key") || hit("Update Key")) keyframeHere();
+  if (binds::pressed(Act::DeleteKeyframe) || hit("Delete Key")) deleteKeyHere();
   // Keys were added or removed: the rows hold references into them.
   rows = rowsFor(g_tab);
   n = int(rows.size());
   g_row = n ? std::min(g_row, n - 1) : 0;
   // The game's editing flag and selection highlight follow the Lighting tab, as in Photo Studio.
   camtrack::editingLight(g_tab == 2 && !g_hideUi && !pc->lights.empty() ? g_light : -1);
-  if (input::keyPressed('H') || input::padPressed(LS) || hit("Hide UI")) {
+  if (binds::pressed(Act::HideUI) || hit("Hide UI")) {
     g_hideUi = !g_hideUi;
     g_hideUiAt = vui::time();
   }
-  if (input::keyPressed('J')) {
+  if (binds::pressed(Act::HideCharacter)) {
     g_hidePlayer = !g_hidePlayer;
     say(g_hidePlayer ? "Player hidden." : "Player shown.", 1.5f);
   }
-  if (input::keyPressed('G') && session::hasGameCamera()) {
+  if (binds::pressed(Act::GameCamera) && session::hasGameCamera()) {
     session::setGameCamera(!session::gameCamera());
     say(session::gameCamera() ? "Game camera." : "Free camera.", 1.5f);
   }
-  if (input::keyPressed('O')) keepView();
-  if (input::keyPressed('O')) say(g_project.save() ? "Project saved." : "Couldn't save.");
+  if (binds::pressed(Act::Save)) {
+    keepView();
+    say(g_project.save() ? "Project saved." : "Couldn't save.");
+  }
 
   // Show the scene. Paused: the user flies the camera (keys/mouse/sticks); a
   // scrub snaps it to the keyed camera at the new time first.
@@ -2096,7 +2108,7 @@ void screenProject() {
   drawGuides(s);
   if (g_hideUi) {
     // A reminder for two seconds, then nothing on screen but the picture.
-    if (vui::time() - g_hideUiAt < 2.f) hintsBar({{"Show UI", g("H", "L3")}}, true);
+    if (vui::time() - g_hideUiAt < 2.f) hintsBar({{"Show UI", g(Act::HideUI)}}, true);
     return;
   }
   // Photo Studio panel, top left (image 2).
@@ -2173,18 +2185,18 @@ void screenProject() {
   drawTimeline();
   std::vector<std::pair<std::string, std::string>> hints;
   if (g_editCam) {
-    hints = {{"Done", g("F", "B")}, {keyHere() ? "Update Key" : "Add Key", g("K", "Y")}};
+    hints = {{"Done", padConnected() ? "B" : binds::keyLabel(Act::EditCamera)}, {keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)}};
     if (!padConnected()) hints.push_back({"Speed", "Wheel"}); // with a controller, the Speed row
-    hints.insert(hints.end(), {{"Look", g("Mouse", "R")}, {"Move", g("WASD", "L")}});
+    hints.insert(hints.end(), {{"Look", g("Mouse", "R")}, {"Move", padConnected() ? "L" : moveKeys()}});
   } else {
-    hints = {{"Back", g("Esc", "B")}, {"Hide UI", g("H", "L3")}};
-    if (!g_undo.empty()) hints.push_back({"Undo", "Ctrl Z"});
-    if (keyHere()) hints.push_back({"Delete Key", g("Del", "R3")});
-    hints.push_back({keyHere() ? "Update Key" : "Add Key", g("K", "Y")});
-    hints.push_back({g_playing ? "Pause" : "Play", g("P", "X")});
-    hints.push_back({"Scrub", g("Z C", "LT RT")});
-    hints.push_back({"Start / End", g("[ ]", "LT+LB RT+RB")});
-    if (!padConnected()) hints.push_back({"Edit Camera", "F"}); // with a controller, A on the first row
+    hints = {{"Back", g("Esc", "B")}, {"Hide UI", g(Act::HideUI)}};
+    if (!g_undo.empty()) hints.push_back({"Undo", binds::hasPad(Act::Undo) ? g(Act::Undo) : binds::keyLabel(Act::Undo)});
+    if (keyHere()) hints.push_back({"Delete Key", g(Act::DeleteKeyframe)});
+    hints.push_back({keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)});
+    hints.push_back({g_playing ? "Pause" : "Play", g(Act::Play)});
+    hints.push_back({"Scrub", g(Act::ScrubBack, Act::ScrubForward)});
+    hints.push_back({"Start / End", g(Act::ClipStart, Act::ClipEnd)});
+    if (!padConnected() || binds::hasPad(Act::EditCamera)) hints.push_back({"Edit Camera", g(Act::EditCamera)}); // with a controller, A on the first row
   }
   hintsBar(hints, true);
 

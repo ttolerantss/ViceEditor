@@ -47,6 +47,7 @@ std::string iniString(const char *key, const char *def) {
 int iniInt(const char *key, int def) {
   std::string s = iniString(key, "");
   if (s.empty()) return def;
+  if (!_stricmp(s.c_str(), "on") || !_stricmp(s.c_str(), "yes") || !_stricmp(s.c_str(), "true")) return 1;
   return int(strtol(s.c_str(), nullptr, 0)); // 0x.. hex for virtual-key codes
 }
 float iniFloat(const char *key, float def) {

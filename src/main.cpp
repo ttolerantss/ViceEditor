@@ -17,6 +17,8 @@
 #include "ve/gameui.h"
 #include "ve/paths.h"
 #include "ve/posehook.h"
+#include "ve/binds.h"
+#include "ve/inifile.h"
 #include "ve/recorder.h"
 #include "ve/session.h"
 #include "ve/sound.h"
@@ -49,6 +51,8 @@ static void ScriptMain() {
     game::log("recovered the camera after an unload");
   }
 
+  ve::inifile::ensure();
+  ve::binds::init();
   ve::vui::init();
   ve::gameui::init();
   ve::recorder::init();
@@ -56,17 +60,17 @@ static void ScriptMain() {
   ve::editor::init();
   if (!ve::pose::install()) game::log("pose hook not installed: clips record transforms only");
   if (ve::paths::iniInt("CaptureHookAtStart", 0)) ve::capture::install();
-  const int editorKey = ve::paths::iniInt("EditorKey", 0); // optional: a key that opens the editor
 
   while (true) {
     game::beginTick();
     input::beginFrame();
+    ve::binds::newFrame();
     game::learnRotationUnits();
 
     if (ve::editor::isOpen()) {
       ve::editor::tick();
     } else {
-      bool open = ve::gameui::editorRequested() || (editorKey && input::keyPressed(editorKey));
+      bool open = ve::gameui::editorRequested() || ve::binds::pressed(ve::binds::Act::OpenEditor);
       if (open) {
         ve::editor::open();
       } else {

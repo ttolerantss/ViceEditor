@@ -1,5 +1,6 @@
 // ViceEditor - recording gameplay into clips (see recorder.h).
 #include "recorder.h"
+#include "binds.h"
 #include "clip.h"
 #include "gameui.h"
 #include "input.h"
@@ -21,10 +22,8 @@
 namespace ve::recorder {
 namespace {
 
-int g_key = VK_F5;             // RecordKey
-// RecordPadCombo: RB + D-pad Right. L3 + R3 is the game's special ability, LB + RB
-// clashes too, and RB + D-pad Left opens VISE's menu.
-WORD g_padCombo = 0x0200 | 0x0008;
+// RecordKey and RecordPadCombo are in binds.cpp: F5, RB + D-pad Right. L3 + R3 is the
+// game's special ability, LB + RB clashes too, and RB + D-pad Left opens VISE's menu.
 int g_padHoldMs = 600;         // RecordPadHoldMs
 float g_rate = 30.0f;          // RecordRate
 float g_radius = 60.0f;        // RecordRadius (m), people
@@ -468,9 +467,9 @@ void releaseTracked() {
 }
 
 bool togglePressed() {
-  if (input::keyPressed(g_key)) return true;
+  if (binds::keyPressed(binds::Act::Record)) return true;
   // Controller: hold the combo for g_padHoldMs; fires once per hold.
-  bool held = g_padCombo && (input::pad().buttons & g_padCombo) == g_padCombo;
+  bool held = binds::padDown(binds::Act::Record);
   double now = game::now();
   if (!held) {
     g_padHeldSince = -1;
@@ -488,8 +487,6 @@ bool togglePressed() {
 } // namespace
 
 void init() {
-  g_key = paths::iniInt("RecordKey", VK_F5);
-  g_padCombo = WORD(paths::iniInt("RecordPadCombo", 0x0208));
   g_padHoldMs = paths::iniInt("RecordPadHoldMs", 600);
   g_rate = paths::iniFloat("RecordRate", 30.0f);
   if (g_rate < 5) g_rate = 5;
@@ -509,27 +506,12 @@ bool recording() { return g_recording; }
 float elapsed() { return g_time; }
 std::string lastSaved() { return g_lastSaved; }
 
-std::string padName() {
-  static const struct { WORD bit; const char *name; } k[] = {
-      {0x0020, "View"}, {0x0010, "Menu"}, {0x0100, "LB"}, {0x0200, "RB"}, {0x0040, "L3"}, {0x0080, "R3"},
-      {0x0001, "D-pad Up"}, {0x0002, "D-pad Down"}, {0x0004, "D-pad Left"}, {0x0008, "D-pad Right"},
-      {0x1000, "A"}, {0x2000, "B"}, {0x4000, "X"}, {0x8000, "Y"}};
-  std::string s;
-  for (const auto &b : k)
-    if (g_padCombo & b.bit) s += (s.empty() ? "" : " + ") + std::string(b.name);
-  return s;
-}
-
 std::string keyName(bool pad) {
-  if (pad && g_padCombo) return padName();
-  char name[64] = "F5";
-  UINT scan = MapVirtualKeyA(UINT(g_key), MAPVK_VK_TO_VSC);
-  LONG lp = LONG(scan << 16);
-  if (g_key >= VK_PRIOR && g_key <= VK_HELP) lp |= 1 << 24; // extended keys
-  GetKeyNameTextA(lp, name, sizeof(name));
-  return name;
+  return pad && binds::hasPad(binds::Act::Record) ? binds::padLabel(binds::Act::Record) : binds::keyLabel(binds::Act::Record);
 }
-std::string keyName() { return g_padCombo ? keyName(false) + " / hold " + padName() : keyName(false); }
+std::string keyName() {
+  return keyName(false) + (binds::hasPad(binds::Act::Record) ? " / hold " + keyName(true) : "");
+}
 
 void start() {
   if (g_recording) return;

@@ -7,6 +7,7 @@
 #include "camera.h"
 #include "igcs_bridge.h"
 #include "input.h"
+#include "ve/binds.h"
 #include "render.h"
 #include "draw.h"
 #include "probe.h"
@@ -675,8 +676,8 @@ void UpdateFreeCamera() {
       // ---- FOV: +/- keys, pad D-pad up/down (menu closed). Wheel = speed ----
       float zoomRate = g_ZoomSpeed * 30.0f;
       float targetFovRate = 0.0f;
-      if (input::keyDown(VK_OEM_PLUS) || input::keyDown(VK_ADD)) targetFovRate -= zoomRate;
-      if (input::keyDown(VK_OEM_MINUS) || input::keyDown(VK_SUBTRACT)) targetFovRate += zoomRate;
+      if (ve::binds::keyDown(ve::binds::Act::ZoomIn)) targetFovRate -= zoomRate;
+      if (ve::binds::keyDown(ve::binds::Act::ZoomOut)) targetFovRate += zoomRate;
       if (!g_MenuOpen) {
         if (input::padDown(0x0001)) targetFovRate -= zoomRate; // D-pad up
         if (input::padDown(0x0002)) targetFovRate += zoomRate; // D-pad down
@@ -695,15 +696,15 @@ void UpdateFreeCamera() {
 
     // ---- Translation ----
     float moveForward = pad.ly, moveRight = pad.lx, moveUp = g_MenuOpen ? 0.0f : pad.rt - pad.lt; // ViceEditor: triggers scrub
-    if (input::keyDown('W')) moveForward += 1.0f;
-    if (input::keyDown('S')) moveForward -= 1.0f;
-    if (input::keyDown('D')) moveRight += 1.0f;
-    if (input::keyDown('A')) moveRight -= 1.0f;
-    if (input::keyDown(VK_SPACE)) moveUp += 1.0f;
-    if (input::keyDown(VK_CONTROL)) moveUp -= 1.0f;
+    if (ve::binds::keyDown(ve::binds::Act::Forward)) moveForward += 1.0f;
+    if (ve::binds::keyDown(ve::binds::Act::Back)) moveForward -= 1.0f;
+    if (ve::binds::keyDown(ve::binds::Act::Right)) moveRight += 1.0f;
+    if (ve::binds::keyDown(ve::binds::Act::Left)) moveRight -= 1.0f;
+    if (ve::binds::keyDown(ve::binds::Act::Up)) moveUp += 1.0f;
+    if (ve::binds::keyDown(ve::binds::Act::Down)) moveUp -= 1.0f;
     float speedMult = 1.0f;
-    if (input::keyDown(VK_SHIFT)) speedMult = 3.0f;
-    else if (input::keyDown(VK_MENU)) speedMult = 0.25f;
+    if (ve::binds::keyDown(ve::binds::Act::Fast)) speedMult = 3.0f;
+    else if (ve::binds::keyDown(ve::binds::Act::Slow)) speedMult = 0.25f;
     float moveLen = sqrtf(moveForward * moveForward + moveRight * moveRight + moveUp * moveUp);
     if (moveLen > 1.0f) { moveForward /= moveLen; moveRight /= moveLen; moveUp /= moveLen; }
 

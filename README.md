@@ -47,7 +47,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 1. Install [VISE](https://github.com/letilav0/VISE) for VODKA if you haven't already.
 2. Download `ViceEditor.asi` from the [latest release](https://github.com/ttolerantss/ViceEditor/releases/latest).
 3. Close the game, then drag `ViceEditor.asi` into VODKA's `plugins` folder. To get there, paste `%LOCALAPPDATA%\VODKA\plugins` into File Explorer's address bar.
-4. Start the game. Vice Editor makes a `ViceEditor` folder next to the plugin for your settings, clips and projects.
+4. Start the game. Vice Editor makes a `ViceEditor` folder next to the plugin, with your settings file, clips and projects. There is no installer or script to run.
 5. To export video, put `ffmpeg.exe` in that `ViceEditor` folder.
 
 **To update,** drag the new `ViceEditor.asi` over the old one. Your clips, projects and settings are kept.
@@ -66,10 +66,12 @@ The output is `build\ViceEditor.asi`. `build.bat deploy` also copies it to `%VIS
 
 ## Controls
 
+These are the defaults. Nearly all of them can be changed in [ViceEditor.ini](#settings-and-keybinds).
+
 **In game:**
 - **F5**, or hold **RB + D-pad Right** for a little over half a second: start or stop recording.
 - **Vice Editor** row in the pause menu: open the editor.
-- Optional: set `EditorKey=` to a virtual-key code to open the editor without the pause menu.
+- Optional: give `EditorKey=` a key in `ViceEditor.ini` to open the editor without the pause menu.
 
 **Editor menus:** arrows / D-pad to move, Enter / A to select, Esc / B to go back. Or the mouse: click rows, tabs and the prompts at the bottom, wheel to scroll.
 
@@ -90,36 +92,42 @@ The output is `build\ViceEditor.asi`. `build.bat deploy` also copies it to `%VIS
 | Add or update keyframe | K, or the Camera row | Y |
 | Delete keyframe | Delete, or the Camera row | R3 |
 | Hide UI | H | L3 |
+| Hide / show your character | J | |
+| Game camera / free camera | G | |
 | Save | O | |
 | Back (saves the project) | Esc | B |
 
-## ViceEditor.ini (`[ViceEditor]`)
+## Settings and keybinds
+
+Vice Editor writes `plugins\ViceEditor\ViceEditor.ini` the first time the game starts, with every setting and key in it and a line on what each one does. Close the game, change what you like in Notepad, and start it again.
+
+Keys and buttons go by name:
+
+```ini
+KeyPlay=P               ; one key
+KeyClipStart=[, Home    ; either of two
+KeyUndo=Ctrl+Z          ; with Ctrl, Shift or Alt held
+PadClipStart=LT+LB      ; controller buttons held together
+KeySave=None            ; off
+```
+
+- The arrows, Enter and Esc, and the D-pad, A and B, always work the menus.
+- A name it can't read goes back to the default. That, and two actions on the same key, are noted in `SimpleCamera.log` in the `plugins` folder.
+- Delete a line, or the whole file, to get the defaults back.
+- After an update, new settings are added and yours are kept. The file as it was is saved as `ViceEditor.ini.bak`.
+
+<details>
+<summary>Settings for finding faults (not written to the file; add them under <code>[ViceEditor]</code>)</summary>
 
 | Key | Default | |
 |---|---|---|
-| `RecordKey` | `0x74` (F5) | virtual-key code |
-| `StandInPeds` | `24` | most passers-by staged per clip (those that came closest to you) |
-| `StandInVehicles` | `32` | most other cars staged per clip |
-| `StandInTotal` | `160` | most stand-ins for the whole project, shared evenly between its clips (each one takes a slot in the game's entity pools) |
-| `ReplayShots` | `1` | fire recorded shots again during playback and export (flash, sound, impacts, broken glass) |
-| `GameFolder` | read from VODKA's launcher config | where `data.rpf` is, for the fonts |
-| `RecordPadCombo` | `0x0208` | XInput button bits held together (RB + D-pad Right) |
-| `RecordPadHoldMs` | `600` | |
-| `RecordRate` | `30` | samples per second |
-| `RecordRadius` / `RecordPeds` | `60` / `24` | how far off (m) and how many of the nearest people get recorded |
-| `RecordVehicleRadius` / `RecordVehicles` | `150` / `40` | the same for cars |
-| `MenuMusic` / `MenuMusicVolume` | `1` / `40` | music in the editor's menus, from `ViceEditor\Music` (M or Y in the main menu turns it off and on), and its volume in percent |
-| `MuteGameInEditor` | `1` | silence the live game while the editor is open, so only the clip's own sound plays |
-| `RecordSound` | `1` | record the game's sound with each clip (this game only: no microphone, no other programs) |
 | `NativePrompt` | `0` | 1 = the game's own Stop Recording prompt (on a controller its button is A, so the handbrake also stops the recording) |
 | `PromptAction` | `0x5181713D` | the control action the native prompt shows |
 | `PauseIconIndex` | `4` | the pause row's stock icon |
 | `PauseAutoClose` | `1` | close the pause menu after picking Vice Editor |
-| `EditorKey` | `0` | |
-| `UiBackend` | `0` | 0 = own click-through window over the game (works with frame generation), 1 = VISE's DX12 overlay |
 | `CaptureHookAtStart` | `0` | 1 = hook the frame grab at startup instead of at export |
-| `FfmpegPath` | | |
-| `ExportSettleFrames` | `2` | frames per render step for streaming and TAA to settle |
+
+</details>
 
 See [DESIGN.md](DESIGN.md) for how it works.
 
