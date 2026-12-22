@@ -39,6 +39,8 @@ struct Actor {
   bool stateSet = false;  // vehicles: doors / damage / dirt set from the clip; peds: weapon
   uint8_t doors[8] = {};
   uint8_t doorFails[8] = {};  // times a door was found shut although it was just opened
+  uint32_t glass = 0;     // windows still to break
+  int glassTick = -1;     // ticks spent on them, -1 = not started
   uint32_t damage = 0;    // windows | tyres << 8 | doors off << 16 | siren << 24, as set
   uint32_t weapon = 0;
   std::vector<float> steer;  // vehicles: steering at each clip frame, smoothed
@@ -97,11 +99,15 @@ void applyVehicleState(Actor &a, const ClipEvent &e, const ClipEvent *next, floa
   if (a.stateSet && (a.damage & 0x00FFFFFFu & ~dmg)) { // scrubbed back past damage: repair, then re-apply
     nat::vehicleFixed(a.handle);
     a.damage &= 0xFF000000u;
+    a.glass = 0;
     for (int d = 0; d < 8; ++d) a.doors[d] = 0xFF; // repairing shuts the doors
   }
   uint32_t add = dmg & ~(a.damage & 0x00FFFFFFu);
   for (int i = 0; i < 8; ++i) {
-    if (add & (1u << i)) nat::smashWindow(a.handle, i);
+    if (add & (1u << i)) {
+      a.glass |= 1u << i;
+      a.glassTick = -1;
+    }
     if (add & (1u << (8 + i))) nat::burstTyre(a.handle, i);
     if (add & (1u << (16 + i))) nat::breakDoor(a.handle, i);
   }
@@ -110,6 +116,45 @@ void applyVehicleState(Actor &a, const ClipEvent &e, const ClipEvent *next, floa
   a.damage = bits;
   nat::setDirt(a.handle, e.v[1]);
   a.stateSet = true;
+}
+
+// The game breaks a window by hitting its glass, and our stand-ins can't be hit:
+// so the car is solid while one breaks. Glass that still stands after three
+// blows is taken out. Every tick while a.glass isn't empty.
+void breakGlass(Actor &a) {
+  if (!a.glass && a.glassTick < 0) return;
+  auto solid = [&](bool on) {
+    if (a.burning) return; // solid already, and stays so
+    ENTITY::SET_ENTITY_COMPLETELY_DISABLE_COLLISION(a.handle, on ? TRUE : FALSE, TRUE);
+    nat::collision(a.handle, on);
+  };
+  if (!a.glass) {
+    solid(false);
+    a.glassTick = -1;
+    return;
+  }
+  static int s_logged = 0;
+  if (a.glassTick < 0) {
+    solid(true); // felt from the next tick on
+    a.glassTick = 0;
+    return;
+  }
+  const int tick = a.glassTick++;
+  for (int i = 0; i < 8; ++i) {
+    const uint32_t m = 1u << i;
+    if (!(a.glass & m)) continue;
+    const bool intact = nat::windowIntact(a.handle, i);
+    if (!intact || tick > 26) {
+      a.glass &= ~m;
+      if (s_logged++ < 40)
+        game::log("replay: car %u window %d %s after %d ticks", a.id, i, intact ? "would not break" : (tick > 24 ? "taken out" : "broken"), tick);
+    } else if (tick == 24) {
+      nat::removeWindow(a.handle, i);
+    } else if (tick < 24 && tick % 8 == 0) {
+      solid(true);
+      nat::smashWindow(a.handle, i);
+    }
+  }
 }
 
 struct Stage {
@@ -468,6 +513,25 @@ bool playerRode(const Clip &clip, const ClipEntity &ce) {
   return false;
 }
 
+// Does the car the recorded player drove get damaged? The player's real car can't
+// play it then: nothing is broken on that one.
+bool ownCarDamaged(const Clip &clip) {
+  for (const ClipEntity &ce : clip.entities) {
+    if (EntityKind(ce.kind) != EntityKind::Vehicle || !playerRode(clip, ce)) continue;
+    bool first = true;
+    uint32_t before = 0;
+    for (const ClipEvent &e : clip.events) {
+      if (e.kind != kEvVehicle || e.entity != ce.id) continue;
+      const uint32_t bits = evBits(e, 4) & 0x00FFFFFFu;
+      if (first) before = bits;
+      first = false;
+      if (bits & ~before) return true;
+    }
+  }
+  return false;
+}
+bool g_ownCarPlays = true; // the player's real car may play the recorded one
+
 int g_budget = 0; // stand-ins this clip may still spawn
 int g_left = 0;   // and all the project's clips together
 
@@ -656,27 +720,49 @@ void dressStandIns(const Clip &clip, Stage &st) {
     uint32_t coll = 0xFFFF;
     int inserted = 0;
     bool applied = false;
+    std::vector<uint64_t> refused;
+    int groups = 0; // bone groups before: body, face and one per garment
   };
   std::vector<Dress> q;
-  int partial = 0;
+  int partial = 0, unknown = 0;
+  std::vector<std::unique_ptr<PedLook>> live;
   for (const Actor &a : st.actors)
     if (a.spawned && !a.shared && a.kind != EntityKind::Vehicle && a.id < clip.looks.size() &&
         // No items = recorded before its clothes had loaded. The outfit id alone
         // put bare bodies on the street, so such a ped keeps what it spawned in.
         !clip.looks[a.id].items.empty()) {
-      // Read while its clothes were still loading, a look has little more than a
-      // body in it. Someone in the clothes they came with beats someone naked.
-      const size_t own = nat::pedLook(a.handle).size(), want = clip.looks[a.id].items.size();
-      if (want < 20 && own > want + want / 2) {
-        ++partial;
-        continue;
-      }
       Dress d;
       d.ped = a.handle;
       d.look = &clip.looks[a.id];
       d.model = clip.entities[a.id].model;
+      if (!clip.header.looksHaveClothes()) {
+        // Older clips have only the body: put on, it leaves someone naked. A
+        // companion who is here now lends their clothes; others keep their own.
+        const Borrowable *same = nullptr;
+        for (const Borrowable &b : g_borrowable)
+          if (b.rider || !clip.looks[a.id].outfit)
+            if (nat::exists(b.ped) && nat::model(b.ped) == d.model) same = &b;
+        if (!same) {
+          ++unknown;
+          continue;
+        }
+        live.push_back(std::make_unique<PedLook>());
+        live.back()->outfit = nat::equippedOutfit(same->ped);
+        live.back()->items = nat::pedLook(same->ped);
+        if (live.back()->items.empty()) continue;
+        d.look = live.back().get();
+      }
+      // Read while its clothes were still loading, a look has little more than a
+      // body in it. Someone in the clothes they came with beats someone naked.
+      const size_t own = nat::pedLook(a.handle).size(), want = d.look->items.size();
+      if (want < 20 && own > want + want / 2) {
+        ++partial;
+        continue;
+      }
+      d.groups = pose::meshGroups(a.handle);
       q.push_back(d);
     }
+  if (unknown) game::log("replay: %d people keep the clothes they came with (this clip is from before clothes were recorded)", unknown);
   if (partial) game::log("replay: %d people keep the clothes they came with (theirs weren't all recorded)", partial);
   if (q.empty()) return;
 
@@ -702,8 +788,37 @@ void dressStandIns(const Clip &clip, Stage &st) {
     for (uint64_t pair : d.look->items) {
       ++itemsAll;
       if (nat::insertOutfitItem(d.coll, pair)) ++d.inserted;
+      else d.refused.push_back(pair);
     }
+  }
+  // Refused: clothes the game hasn't loaded (yet).
+  for (int i = 0; i < 60; ++i) {
+    bool waiting = false;
+    for (Dress &d : q) {
+      std::vector<uint64_t> still;
+      for (uint64_t pair : d.refused)
+        if (nat::insertOutfitItem(d.coll, pair)) ++d.inserted;
+        else still.push_back(pair);
+      d.refused.swap(still);
+      waiting |= !d.refused.empty();
+    }
+    if (!waiting) break;
+    scriptWait(0);
+  }
+  int kept = 0;
+  for (Dress &d : q) {
+    if (!d.inserted) continue;
     itemsTaken += d.inserted;
+    if (!d.refused.empty()) { // most of the clothes missing: their own are better than none
+      std::vector<uint64_t> body = nat::pedLook(d.ped, true);
+      size_t clothes = 0;
+      for (uint64_t pair : d.look->items) clothes += std::find(body.begin(), body.end(), pair) == body.end();
+      if (d.refused.size() * 3 > clothes) {
+        d.inserted = 0;
+        ++kept;
+        continue;
+      }
+    }
     if (!d.inserted || !nat::loadOutfitCollection(d.coll)) d.inserted = 0;
   }
   scriptWait(0);
@@ -736,6 +851,20 @@ void dressStandIns(const Clip &clip, Stage &st) {
   }
   game::log("replay: dressed %d of %zu stand-in peds as recorded (%d of %d clothing items taken)", dressed, q.size(),
             itemsTaken, itemsAll);
+  if (kept) game::log("replay: %d people keep the clothes they came with (the game hasn't loaded the recorded ones)", kept);
+  // What is really on them: the item list says yes either way.
+  for (int i = 0; i < 15; ++i) scriptWait(0);
+  int bare = 0;
+  std::string text;
+  for (const Dress &d : q) {
+    if (!d.applied || !nat::exists(d.ped)) continue;
+    const int now = pose::meshGroups(d.ped);
+    bare += d.groups > 3 && now <= 2;
+    char one[32];
+    snprintf(one, sizeof(one), " %d>%d", d.groups, now);
+    if (text.size() < 160) text += one;
+  }
+  game::log("replay: bone groups before>after dressing:%s; %d left bare", text.c_str(), bare);
 }
 
 void releaseWorn() {
@@ -823,7 +952,7 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
         a.handle = player;
         playerUsed = true;
       } else if (a.kind == EntityKind::Vehicle) {
-        if (!g_playerCarUsed && nat::exists(g_playerVehicle) && nat::model(g_playerVehicle) == ce.model &&
+        if (g_ownCarPlays && !g_playerCarUsed && nat::exists(g_playerVehicle) && nat::model(g_playerVehicle) == ce.model &&
             playerRode(clip, ce)) {
           a.handle = g_playerVehicle; // borrowed, as the player's ped is
           g_playerCarUsed = true;
@@ -1013,6 +1142,7 @@ void remakeMissing(Stage &st) {
 
 void deactivate(Stage &st) {
   Entity player = game::playerPed();
+  if (&st == cur()) game::log("replay: %s", pose::describe().c_str());
   for (Actor &a : st.actors) {
     if (a.poseSlot >= 0) pose::undrive(a.poseSlot);
     a.poseSlot = -1;
@@ -1021,6 +1151,8 @@ void deactivate(Stage &st) {
     if (a.spawned && a.kind == EntityKind::Vehicle && (a.damage & 0x00FFFFFFu) && nat::exists(a.handle))
       nat::vehicleFixed(a.handle); // it may play in the next clip too
     a.damage = 0;
+    a.glass = 0;
+    if (nat::exists(a.handle)) breakGlass(a); // not solid any more
     if (nat::exists(a.handle) && a.handle != player && a.handle != g_playerVehicle) nat::visible(a.handle, false);
   }
 }
@@ -1131,6 +1263,9 @@ bool stage(const std::vector<const Clip *> &clips, void (*progress)(float)) {
   g_playerHeading = ENTITY::GET_ENTITY_HEADING(player);
   g_playerVehicle = game::playerVehicle();
   g_playerCarUsed = false;
+  g_ownCarPlays = true;
+  for (const Clip *c : clips)
+    if (c && ownCarDamaged(*c)) g_ownCarPlays = false;
   if (nat::exists(g_playerVehicle)) {
     g_playerCarPos = nat::coords(g_playerVehicle);
     g_playerCarHeading = ENTITY::GET_ENTITY_HEADING(g_playerVehicle);
@@ -1621,6 +1756,7 @@ void apply(float t, bool playing) {
         const ClipEvent *first = clip.eventAt(kEvVehicle, uint16_t(a.id), -1e9f);
         applyVehicleState(a, *ve, clip.eventAfter(kEvVehicle, uint16_t(a.id), t), t, first ? evBits(*first, 4) & 0xFFu : 0u);
       }
+      breakGlass(a);
     }
     drivePose(a, b);
   }

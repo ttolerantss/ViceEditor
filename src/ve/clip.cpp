@@ -33,6 +33,7 @@ bool ClipWriter::open(const std::string &path, const ClipHeader &h) {
   m_header = h;
   m_header.magic = kClipMagic;
   m_header.version = kClipVersion;
+  m_header.reserved[0] |= 1; // looks hold clothes
   m_header.frameCount = 0;
   m_header.entityCount = 0;
   m_header.createdUnix = int64_t(time(nullptr));

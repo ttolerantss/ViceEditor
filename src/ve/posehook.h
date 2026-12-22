@@ -47,5 +47,7 @@ void clearAll();
 // Diagnostics for the log: pass calls, matched states, faults.
 std::string describe();
 uint64_t seen(int slot); // pass calls that matched this slot's state
+// Bone groups on a ped now: body, face and one per garment. 1 or 2 = nothing on (or far away).
+int meshGroups(const Entity &ped);
 
 } // namespace ve::pose

@@ -28,6 +28,18 @@ constexpr uint64_t kPedFromHandleRva = 0x0526E340u;
 constexpr uint8_t kPedFromHandlePrologue[16] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x86, 0x8F,
                                                 0x1C, 0xFB, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48};
 
+// Cloth moves in a job of its own that runs before the pose pass and reads the
+// ped's animation frame, so clothes followed the ped's own idle while the body
+// did what was recorded (VISE docs/re-deep/skeleton-pose section 6). Its
+// argument: +0x28 frame, +0x30 the frame's layout, +0x38 the ped's animation
+// component. The accessor gives the component's channel records, as for the pose pass.
+constexpr uint64_t kClothRva = 0x048B0590u;
+constexpr uint8_t kClothPrologue[16] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
+                                        0x56, 0x57, 0x55, 0x53, 0xB8, 0x38, 0x84, 0x00};
+constexpr uint64_t kRecordsOfRva = 0x05089470u;
+constexpr uint8_t kRecordsOfPrologue[16] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x81,
+                                            0x98, 0x00, 0x00, 0x00, 0x48, 0x89, 0xCE, 0x48};
+
 // Pose-state layout used to bound the records (VISE pose_fk_apply_thunk).
 constexpr size_t kGroupCountOffset = 0x14, kGroupArrayOffset = 0x18, kGroupBoneCountOffset = 0x6C;
 // A group's bones: 0x50 bytes each, rest rotation +0x00, rest position +0x10, rest scale +0x20.
@@ -46,13 +58,19 @@ static_assert(sizeof(ChannelRecord) == 12, "12-byte record");
 using FkFn = void (*)(void *state, float *frame, const ChannelRecord *records);
 using PedFromHandleFn = void *(*)(const uint64_t *handle16);
 using PedSkeletonOfFn = void *(*)(void *ped);
+using ClothFn = uint64_t (*)(uint8_t *job);
+using RecordsOfFn = uint8_t *const *(*)(uint8_t *component);
 
 FkFn g_original = nullptr;
 PedFromHandleFn g_pedFromHandle = nullptr;
 PedSkeletonOfFn g_skeletonOf = nullptr;
 std::atomic<bool> g_installed{false}, g_disabled{false};
 bool g_tried = false;
-vise_handle_t g_hook{};
+vise_handle_t g_hook{}, g_clothHook{};
+ClothFn g_clothOriginal = nullptr;
+RecordsOfFn g_recordsOf = nullptr;
+std::atomic<bool> g_clothOff{false};
+std::atomic<uint64_t> g_clothJobs{0}, g_clothFed{0}, g_clothOdd{0};
 
 // One watched or driven state. Bones are copied in/out under a sequence lock:
 // odd = being written.
@@ -187,12 +205,12 @@ void publishLive(Slot &s, const uint8_t *state, const PoseGroup *now, uint32_t g
   s.liveSeq.fetch_add(1, std::memory_order_acq_rel); // even
 }
 
-void copyGroupIn(const PoseBone *from, size_t n, float *frame, const ChannelRecord *rec) {
+void copyGroupIn(const PoseBone *from, size_t n, float *frame, const ChannelRecord *rec, size_t floats) {
   const uint32_t rest[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
   for (size_t i = 0; i < n; ++i) {
     const PoseBone &b = from[i];
     const ChannelRecord &r = rec[i];
-    if (!shared(r.rotation) && idx(r.rotation) + 4 <= kMaxFrameFloats) {
+    if (!shared(r.rotation) && idx(r.rotation) + 4 <= floats) {
       float *dst = frame + idx(r.rotation);
       float q[4] = {unpackUnit(b.q[0]), unpackUnit(b.q[1]), unpackUnit(b.q[2]), unpackUnit(b.q[3])};
       float len = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
@@ -201,7 +219,7 @@ void copyGroupIn(const PoseBone *from, size_t n, float *frame, const ChannelReco
       else
         memcpy(dst, rest, 16); // it was at rest; left alone, it kept the live game's own pose
     }
-    if (!shared(r.translation) && idx(r.translation) + 4 <= kMaxFrameFloats) {
+    if (!shared(r.translation) && idx(r.translation) + 4 <= floats) {
       float *dst = frame + idx(r.translation);
       if (std::isnan(b.t[0])) memcpy(dst, rest, 16);
       else memcpy(dst, b.t, 12);
@@ -209,12 +227,14 @@ void copyGroupIn(const PoseBone *from, size_t n, float *frame, const ChannelReco
   }
 }
 
-void copyIn(Slot &s, float *frame, const ChannelRecord *rec, const uint8_t *state) {
+// forCloth: several of a ped's cloth jobs can run at once, so only the pose pass
+// (one per ped) reports the live skeleton.
+void copyIn(Slot &s, float *frame, const ChannelRecord *rec, const uint8_t *state, size_t floats, bool forCloth) {
   uint32_t before = s.seq.load(std::memory_order_acquire);
   if (before & 1) return; // being written: keep this frame's own pose
   PoseGroup now[kMaxGroups];
   const uint32_t groups = readGroups(state, now);
-  publishLive(s, state, now, groups);
+  if (!forCloth) publishLive(s, state, now, groups);
   bool used[kMaxGroups] = {};
   size_t at = 0;
   for (uint32_t g = 0; g < groups; at += now[g].bones, ++g) {
@@ -228,7 +248,7 @@ void copyIn(Slot &s, float *frame, const ChannelRecord *rec, const uint8_t *stat
     used[from] = true;
     const int32_t start = s.mapTo[from];
     if (start < 0 || size_t(start) + now[g].bones > s.count) continue; // not in the recording: the game's own
-    copyGroupIn(s.bones + start, now[g].bones, frame, rec + at);
+    copyGroupIn(s.bones + start, now[g].bones, frame, rec + at, floats);
   }
   if (s.seq.load(std::memory_order_acquire) != before) return; // torn: the next frame fixes it
 }
@@ -248,7 +268,7 @@ void apply(void *state, float *frame, const ChannelRecord *records) {
         return;
       }
       if (mode == Watch) copyOut(s, frame, records, bones, static_cast<const uint8_t *>(state));
-      else copyIn(s, frame, records, static_cast<const uint8_t *>(state));
+      else copyIn(s, frame, records, static_cast<const uint8_t *>(state), kMaxFrameFloats, false);
       return;
     }
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -264,6 +284,57 @@ void detour(void *state, float *frame, const ChannelRecord *records) {
     apply(state, frame, records);
   }
   g_original(state, frame, records);
+}
+
+template <class T> T at(const uint8_t *p, size_t off) { return *reinterpret_cast<const T *>(p + off); }
+
+// SEH-only body, like apply().
+void feedCloth(uint8_t *job) {
+  __try {
+    float *frame = at<float *>(job, 0x28);
+    const uint8_t *layout = at<const uint8_t *>(job, 0x30);
+    uint8_t *component = at<uint8_t *>(job, 0x38);
+    if (!frame || !layout || !component) return;
+    const uint8_t *a = at<const uint8_t *>(component, 0x98);
+    const uint8_t *b = a ? at<const uint8_t *>(a, 0x80) : nullptr;
+    const uint8_t *state = b ? at<const uint8_t *>(b, 0x40) : nullptr;
+    if (!state) return;
+    for (Slot &s : g_slots) {
+      if (s.mode.load(std::memory_order_acquire) != Drive ||
+          s.state.load(std::memory_order_acquire) != reinterpret_cast<uint64_t>(state)) continue;
+      g_clothJobs.fetch_add(1, std::memory_order_relaxed);
+      // The component's records only fit a frame laid out as the component's own (+8).
+      const uint32_t bytes = at<uint32_t>(layout, 0x34);
+      if (at<uint64_t>(layout, 0x28) != at<uint64_t>(component, 8 + 0x28) || bytes != at<uint32_t>(component, 8 + 0x34) ||
+          !boneCount(state)) {
+        g_clothOdd.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+      uint8_t *const *held = g_recordsOf(component);
+      if (!held || !*held) return;
+      const size_t floats = bytes / 4 < kMaxFrameFloats ? bytes / 4 : kMaxFrameFloats;
+      copyIn(s, frame, reinterpret_cast<const ChannelRecord *>(*held + 0x20), state, floats, true);
+      g_clothFed.fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_clothOff.store(true);
+  }
+}
+
+uint64_t clothDetour(uint8_t *job) {
+  if (job && g_used.load(std::memory_order_acquire) > 0 && !g_disabled.load(std::memory_order_relaxed) &&
+      !g_clothOff.load(std::memory_order_relaxed))
+    feedCloth(job);
+  return g_clothOriginal(job);
+}
+
+int groupsOf(uint64_t state) {
+  __try {
+    return int(*reinterpret_cast<const uint32_t *>(state + kGroupCountOffset));
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return 0;
+  }
 }
 
 uint64_t resolve(const uint64_t handle[2]) {
@@ -345,6 +416,22 @@ bool install() {
   }
   g_installed = true;
   hostLog("pose: skeletal pass hooked");
+
+  // Cloth is extra: without it poses still play, with clothes that lag behind them.
+  if (!startsWith(base + kRecordsOfRva, kRecordsOfPrologue, 16)) {
+    hostLog("pose: cloth not hooked (records lookup not found)");
+    return true;
+  }
+  g_recordsOf = reinterpret_cast<RecordsOfFn>(base + kRecordsOfRva);
+  vise_hook_desc_v1 c{};
+  c.size = sizeof(c);
+  c.target_rva = kClothRva;
+  c.detour = reinterpret_cast<void *>(&clothDetour);
+  c.original = reinterpret_cast<void **>(&g_clothOriginal);
+  c.expected = kClothPrologue;
+  c.expected_len = sizeof(kClothPrologue);
+  st = host->register_hook(host->ctx, &c, &g_clothHook);
+  hostLog("pose: cloth job %s%s", st == VISE_OK ? "hooked" : "hook refused: ", st == VISE_OK ? "" : vise_status_name(st));
   return true;
 }
 
@@ -434,18 +521,26 @@ void clearAll() {
   for (int i = 0; i < kSlots; ++i) release(i);
 }
 
+int meshGroups(const Entity &ped) {
+  const uint64_t state = stateOf(ped);
+  return state ? groupsOf(state) : 0;
+}
+
 uint64_t seen(int slot) { return slot >= 0 && slot < kSlots ? g_slots[slot].seen.load() : 0; }
 
 std::string describe() {
-  char buf[420];
+  char buf[560];
   snprintf(buf, sizeof(buf),
            "pose pass: %s, %llu calls while watching, %llu matched a watched ped, %llu refused (no groups %llu, "
-           "over %u groups %llu, null group %llu, over %u bones %llu; most groups %u, most bones %u), %d slots in use",
+           "over %u groups %llu, null group %llu, over %u bones %llu; most groups %u, most bones %u), %d slots in use; "
+           "cloth jobs of driven peds %llu, fed %llu, other layout %llu%s",
            !g_installed ? "not hooked" : (g_disabled ? "DISABLED after a fault" : "hooked"),
            (unsigned long long)g_calls.load(), (unsigned long long)g_matches.load(),
            (unsigned long long)g_noBones.load(), (unsigned long long)g_why[0].load(), kMaxGroups,
            (unsigned long long)g_why[1].load(), (unsigned long long)g_why[2].load(), kMaxPoseBones,
-           (unsigned long long)g_why[3].load(), g_maxGroups.load(), g_maxBones.load(), g_used.load());
+           (unsigned long long)g_why[3].load(), g_maxGroups.load(), g_maxBones.load(), g_used.load(),
+           (unsigned long long)g_clothJobs.load(), (unsigned long long)g_clothFed.load(), (unsigned long long)g_clothOdd.load(),
+           g_clothOff.load() ? " (stopped after a fault)" : "");
   return buf;
 }
 

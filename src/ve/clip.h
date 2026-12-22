@@ -47,7 +47,10 @@ struct ClipHeader {
   uint8_t hour = 12, minute = 0, pad0 = 0, pad1 = 0;
   float origin[3] = {0, 0, 0};   // the player's position at the start
   char character[32] = {};       // free text (e.g. model hash) for the clip list
+  // reserved[0] bit 0: looks hold clothes. Without it they hold only the body
+  // (the recorder used the wrong native until 12-22).
   uint8_t reserved[64] = {};
+  bool looksHaveClothes() const { return reserved[0] & 1; }
 };
 
 struct ClipEntity {

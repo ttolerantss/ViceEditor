@@ -188,6 +188,7 @@ inline bool doorBroken(Entity veh, int d) { return vh::invoke<BOOL>(0xFD52CBFD16
 inline void breakDoor(Entity veh, int d) { vh::invoke<void>(0x5E39287F699930DFull, veh, d, TRUE); }
 inline bool windowIntact(Entity veh, int w) { return vh::invoke<BOOL>(0xC1FA4ED3F186EF59ull, veh, w) != 0; }
 inline void smashWindow(Entity veh, int w) { vh::invoke<void>(0x6E20D1C36CF323AEull, veh, w); }
+inline void removeWindow(Entity veh, int w) { vh::invoke<void>(0xEA0D220E8BA0EA5Dull, veh, w); } // gone, no shards
 inline bool tyreBurst(Entity veh, int i) { return vh::invoke<BOOL>(0x0522993D57192214ull, veh, i, FALSE) != 0; }
 inline void burstTyre(Entity veh, int i) { vh::invoke<void>(0x7EBEF0D1E7E88C8Dull, veh, i, FALSE, 1000.0f); }
 inline float dirt(Entity veh) { return vh::invoke<float>(0x08DEC77710F86AAAull, veh); }
@@ -267,7 +268,11 @@ inline bool collectionValid(uint32_t c) { return (c & 0xFFFF) != 0xFFFF; }
 inline uint32_t equippedOutfit(Entity ped) { return vh::invoke<uint32_t>(0xC876053467457493ull, ped); }
 inline uint32_t newOutfitCollection() { return vh::invoke<uint32_t>(0xF3C87E2F9F2FF6B1ull); }
 inline void releaseOutfitCollection(uint32_t c) { vh::invoke<void>(0x8D7FC24751107432ull, c); }
-inline bool copyLookToCollection(Entity ped, uint32_t c) { return vh::invoke<BOOL>(0xC4A66B60B1AB2291ull, ped, c) != 0; }
+// Both end in the copy at 0x01AD8E10, which has three modes: 0 = only the managed
+// kits (body, head, hair), 1 = only clothes, 2 = everything. 0xC4A66B60B1AB2291
+// ("copy appearance") is mode 0: a ped dressed from it is naked.
+inline bool copyLookToCollection(Entity ped, uint32_t c) { return vh::invoke<BOOL>(0xB50C7619AE6B8700ull, ped, c) != 0; }
+inline bool copyBodyToCollection(Entity ped, uint32_t c) { return vh::invoke<BOOL>(0xC4A66B60B1AB2291ull, ped, c) != 0; }
 inline uint64_t outfitItem(uint32_t c, int i) { return vh::invoke<uint64_t>(kViseOutfitItem, c, i); }
 inline bool insertOutfitItem(uint32_t c, uint64_t pair) { return vh::invoke<BOOL>(0x702229C7017811F7ull, c, pair) != 0; }
 inline bool loadOutfitCollection(uint32_t c) { return vh::invoke<BOOL>(kViseLoadOutfit, c) != 0; }
@@ -276,12 +281,12 @@ inline Entity requestModelOutfit(uint64_t model, uint32_t outfit) { return vh::i
 inline bool outfitRequestLoaded(const Entity &r) { return vh::invoke<BOOL>(0xFCB8DFE9665755DBull, r) != 0; }
 inline void releaseOutfitRequest(const Entity &r) { vh::invoke<void>(0x73D9CF64D8561193ull, r); }
 inline bool applyLookToPed(Entity ped, const Entity &r) { return vh::invoke<BOOL>(0x33E80177B03DA5B6ull, ped, r, FALSE) != 0; }
-// A ped's whole look (clothes, hair, face overrides) as item/variant pairs.
-inline std::vector<uint64_t> pedLook(Entity ped) {
+// A ped's whole look (body, hair and clothes) as item/variant pairs; bodyOnly leaves out the clothes.
+inline std::vector<uint64_t> pedLook(Entity ped, bool bodyOnly = false) {
   std::vector<uint64_t> items;
   uint32_t c = newOutfitCollection();
   if (!collectionValid(c)) return items;
-  if (copyLookToCollection(ped, c))
+  if (bodyOnly ? copyBodyToCollection(ped, c) : copyLookToCollection(ped, c))
     for (int i = 0; i < 512; ++i) {
       uint64_t it = outfitItem(c, i);
       if (!it) break;
