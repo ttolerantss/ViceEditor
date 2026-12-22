@@ -1,0 +1,22 @@
+# Build output
+build/
+
+# Recordings, exports and settings made by the mod
+*.veclip
+*.veproj
+*.mp4
+*.mov
+*.log
+
+# Game assets: Rockstar's, never part of this repo
+*.mka
+*.ogg
+*.awc
+*.wav
+*.rpf
+*.ttf
+*.otf
+
+# Editors
+.vs/
+.vscode/

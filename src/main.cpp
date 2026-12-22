@@ -1,0 +1,101 @@
+// ViceEditor - record gameplay clips and edit them like Rockstar Editor.
+// A VISE plugin, built on Simple Camera VI (crxhvrd, MIT): its free camera,
+// camera driver, input and game helpers carry over; Simple Camera's own menu,
+// sequences, phone and render paths are still compiled but not started.
+//
+// Script loop:
+//   editor closed -> the recorder runs (key / pad combo toggles recording, the
+//                    prompt and REC badge show bottom right)
+//   pause-menu row "ViceEditor" (or EditorKey in ViceEditor.ini) -> editor opens
+//   editor open   -> editor::tick() owns input, camera and drawing
+#include "camdrive.h"
+#include "camera.h"
+#include "input.h"
+#include "probe.h"
+#include "ve/capture.h"
+#include "ve/editor.h"
+#include "ve/gameui.h"
+#include "ve/paths.h"
+#include "ve/posehook.h"
+#include "ve/recorder.h"
+#include "ve/session.h"
+#include "ve/sound.h"
+#include "ve/music.h"
+#include "ve/vui.h"
+
+#include <cstdlib>
+
+#define VICEEDITOR_VERSION "0.1.0"
+
+namespace settings {
+void captureDefaults();
+void load();
+}
+
+static void ScriptMain() {
+  srand(GetTickCount());
+  game::log("ViceEditor %s (VISE %06X, game %u)", VICEEDITOR_VERSION, getHookVersion(), getGameVersion());
+  input::init();
+  probe::init(); // finds the game's pause bytes (closing the pause menu from our row)
+  settings::captureDefaults();
+  settings::load();
+  g_FreeCamActive = false;
+  g_CameraMode = -1;
+  g_HidePlayer = false;
+  g_HideGameHud = 0; // ViceEditor hides the HUD itself (HUD::_SET_HUD_ENABLED)
+  if (FreeCam_WasActiveLastRun()) {
+    FreeCam_ForceRelease();
+    RestoreGameHud();
+    game::log("recovered the camera after an unload");
+  }
+
+  ve::vui::init();
+  ve::gameui::init();
+  ve::recorder::init();
+  ve::sound::recoverMute();
+  ve::editor::init();
+  if (!ve::pose::install()) game::log("pose hook not installed: clips record transforms only");
+  if (ve::paths::iniInt("CaptureHookAtStart", 0)) ve::capture::install();
+  const int editorKey = ve::paths::iniInt("EditorKey", 0); // optional: a key that opens the editor
+
+  while (true) {
+    game::beginTick();
+    input::beginFrame();
+    game::learnRotationUnits();
+
+    if (ve::editor::isOpen()) {
+      ve::editor::tick();
+    } else {
+      bool open = ve::gameui::editorRequested() || (editorKey && input::keyPressed(editorKey));
+      if (open) {
+        ve::editor::open();
+      } else {
+        ve::vui::beginFrame();
+        ve::recorder::tick();
+        ve::vui::endFrame();
+      }
+    }
+    camdrive::endTick();
+    scriptWait(0);
+  }
+}
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+  switch (reason) {
+  case DLL_PROCESS_ATTACH:
+    scriptRegister(module, ScriptMain);
+    keyboardHandlerRegister(input::onKeyboard);
+    break;
+  case DLL_PROCESS_DETACH:
+    // At process exit (reserved != null) VISE may already be gone: don't call into it.
+    if (!reserved) ve::music::shutdown();
+    if (!reserved) ve::sound::shutdown();
+    if (!reserved) ve::vui::shutdown();
+    camdrive::shutdown();
+    input::shutdown();
+    keyboardHandlerUnregister(input::onKeyboard);
+    scriptUnregister(module);
+    break;
+  }
+  return TRUE;
+}
