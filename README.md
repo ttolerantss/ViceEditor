@@ -13,7 +13,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 ## Features
 
 **Record**
-- Press **F5**, or hold **L3 + R3**, to start and stop. A prompt in the bottom right shows that you're recording.
+- Press **F5**, or hold **RB + D-pad Right**, to start and stop. A prompt in the bottom right shows that you're recording.
 - Clips keep people's full body movement, clothes, weapons and shots, and vehicles with their parts, paint, lights, wheels, doors and damage. The game's sound is saved beside each clip.
 
 **Edit**
@@ -41,8 +41,6 @@ It doesn't capture video. It records what happened: where everyone was, how they
 
 - GTA VI 1.0.2.1 on VODKA, with **[VISE](https://github.com/letilav0/VISE) 0.9.5 or later**. Vice Editor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
 - **ffmpeg.exe** for every video format. PNG sequence works without it. Vice Editor doesn't ship ffmpeg: put `ffmpeg.exe` in `ViceEditor\`, put it on PATH, or set `FfmpegPath=` in `ViceEditor.ini`.
-- **Fonts:** nothing to install. At start Vice Editor reads the GTA Art Deco faces straight out of the game's own `data.rpf` (the Scaleform font library `gfxfontlib_efigs.gfx`), rebuilds them as fonts in memory and uses them for the menus. It only reads the game folder and never writes to it or saves the fonts anywhere. If that fails (another game build), it falls back to any `.ttf` files in `ViceEditor\Fonts\`, then to Segoe UI. Set `GameFolder` or `FontLibOffset` in the ini if needed.
-- **ReShade is not needed.**
 
 ## Install
 
@@ -62,7 +60,7 @@ The output is `build\ViceEditor.asi`. `build.bat deploy` also copies it to `%VIS
 ## Controls
 
 **In game:**
-- **F5**, or hold **both sticks pressed in (L3 + R3)**: start or stop recording.
+- **F5**, or hold **RB + D-pad Right** for a little over half a second: start or stop recording.
 - **Vice Editor** row in the pause menu: open the editor.
 - Optional: set `EditorKey=` to a virtual-key code to open the editor without the pause menu.
 
@@ -98,7 +96,7 @@ The output is `build\ViceEditor.asi`. `build.bat deploy` also copies it to `%VIS
 | `StandInTotal` | `160` | most stand-ins for the whole project, shared evenly between its clips (each one takes a slot in the game's entity pools) |
 | `ReplayShots` | `1` | fire recorded shots again during playback and export (flash, sound, impacts, broken glass) |
 | `GameFolder` | read from VODKA's launcher config | where `data.rpf` is, for the fonts |
-| `RecordPadCombo` | `0x00C0` | XInput button bits held together (L3 + R3) |
+| `RecordPadCombo` | `0x0208` | XInput button bits held together (RB + D-pad Right) |
 | `RecordPadHoldMs` | `600` | |
 | `RecordRate` | `30` | samples per second |
 | `RecordRadius` / `RecordPeds` | `60` / `24` | how far off (m) and how many of the nearest people get recorded |

@@ -22,7 +22,9 @@ namespace ve::recorder {
 namespace {
 
 int g_key = VK_F5;             // RecordKey
-WORD g_padCombo = 0x0040 | 0x0080; // RecordPadCombo: both sticks pressed in (L3 + R3)
+// RecordPadCombo: RB + D-pad Right. L3 + R3 is the game's special ability, LB + RB
+// clashes too, and RB + D-pad Left opens VISE's menu.
+WORD g_padCombo = 0x0200 | 0x0008;
 int g_padHoldMs = 600;         // RecordPadHoldMs
 float g_rate = 30.0f;          // RecordRate
 float g_radius = 60.0f;        // RecordRadius (m), people
@@ -487,7 +489,7 @@ bool togglePressed() {
 
 void init() {
   g_key = paths::iniInt("RecordKey", VK_F5);
-  g_padCombo = WORD(paths::iniInt("RecordPadCombo", 0x00C0));
+  g_padCombo = WORD(paths::iniInt("RecordPadCombo", 0x0208));
   g_padHoldMs = paths::iniInt("RecordPadHoldMs", 600);
   g_rate = paths::iniFloat("RecordRate", 30.0f);
   if (g_rate < 5) g_rate = 5;
