@@ -44,8 +44,15 @@ It doesn't capture video. It records what happened: where everyone was, how they
 
 ## Install
 
-1. Build it (see below) and copy `build\ViceEditor.asi` into VISE's `plugins` folder.
-2. Start the game. `ViceEditor.ini` and the `Clips`, `Projects` and `Fonts` folders are created next to the plugin on first use.
+1. Install [VISE](https://github.com/letilav0/VISE) for VODKA if you haven't already.
+2. Download `ViceEditor.asi` from the [latest release](https://github.com/ttolerantss/ViceEditor/releases/latest).
+3. Close the game, then drag `ViceEditor.asi` into VODKA's `plugins` folder. To get there, paste `%LOCALAPPDATA%\VODKA\plugins` into File Explorer's address bar.
+4. Start the game. Vice Editor makes a `ViceEditor` folder next to the plugin for your settings, clips and projects.
+5. To export video, put `ffmpeg.exe` in that `ViceEditor` folder.
+
+**To update,** drag the new `ViceEditor.asi` over the old one. Your clips, projects and settings are kept.
+
+Prefer to compile it yourself? See [Build](#build), then start from step 3 with `build\ViceEditor.asi`.
 
 ## Build
 
