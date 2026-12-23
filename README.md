@@ -39,7 +39,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 
 ## Requirements
 
-- GTA VI 1.0.2.1 on VODKA, with **[VISE](https://github.com/letilav0/VISE) 0.9.5 or later**. Vice Editor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
+- A legal copy of **GTA VI** (version 1.0.2.1), running on VODKA with **[VISE](https://github.com/letilav0/VISE) 0.9.5 or later**. Vice Editor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
 - **ffmpeg.exe** for every video format. PNG sequence works without it. Vice Editor doesn't ship ffmpeg: put `ffmpeg.exe` in `ViceEditor\`, put it on PATH, or set `FfmpegPath=` in `ViceEditor.ini`.
 
 ## Install
