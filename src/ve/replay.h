@@ -13,7 +13,8 @@
 // dressed in the recorded ped's look (outfit collection items, loaded through
 // VISE's outfit natives).
 //
-// Timeline: every clip of a project is staged once, up front. One clip is
+// Timeline: every recording a project uses is staged once, up front, however
+// often the project uses it. One clip is
 // active at a time; the others' actors wait hidden, so moving from one clip
 // to the next (playback running on, scrubbing across) is instant.
 #pragma once
@@ -32,9 +33,10 @@ void unstage();          // delete stand-ins, give the player (and their car) ba
 bool staged();
 int count();             // staged clips
 void select(int index);  // make a clip the active one (instant, unless the game took actors away: those are made again)
-// Put the staged clips in another order: order[i] is the old place of the clip
-// now at i. Every staged clip must be in it once.
-void arrange(const std::vector<int> &order);
+// Stage more clips after the ones there, which stay as they are. False, with
+// nothing changed, when too few stand-ins are left for a fair share: stage them
+// all again then. No clip is active afterwards: select one.
+bool add(const std::vector<const Clip *> &clips, void (*progress)(float));
 int active();
 const Clip *clip();      // the active clip
 

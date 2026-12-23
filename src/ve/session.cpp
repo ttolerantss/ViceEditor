@@ -17,8 +17,11 @@ namespace {
 
 Project *g_project = nullptr;
 int g_index = -1;
-// Every clip of the project, staged, in its order. Clips removed from it since
-// wait at the end, still staged, so undoing the removal is instant too.
+uint32_t g_id = 0;           // ProjectClip::id of the clip shown
+const Clip *g_clip = nullptr; // and its recording
+// Every recording the project uses, staged once however often it is used: only
+// one clip shows at a time. Those removed from it since stay staged, so undoing
+// the removal is instant.
 std::vector<std::unique_ptr<Clip>> g_clips;
 std::vector<std::string> g_paths;            // what g_clips were loaded from
 bool g_open = false;
@@ -38,7 +41,7 @@ bool g_input = true;     // the free camera takes keys, mouse and sticks
 bool g_haveLive = false; // a live follow camera is anchored (see show)
 
 void resetFollowers() {
-  const Clip &c = *g_clips[size_t(g_index)];
+  const Clip &c = *g_clip;
   float pos[3], rot[3], fov;
   g_gameCam = c.cameraAt(0, pos, rot, fov) && g_project && g_project->clips[size_t(g_index)].keys.empty();
   g_gcHave = false;
@@ -50,7 +53,7 @@ void resetFollowers() {
 // Clock and weather of the selected clip (as recorded, or as the project sets them).
 void applyClockWeather() {
   ProjectClip &pc = g_project->clips[size_t(g_index)];
-  const Clip &c = *g_clips[size_t(g_index)];
+  const Clip &c = *g_clip;
   int h = pc.hour >= 0 ? pc.hour : c.header.hour, m = pc.hour >= 0 ? pc.minute : c.header.minute;
   nat::setClock(h, m, 0);
   nat::pauseClock(true);
@@ -59,61 +62,17 @@ void applyClockWeather() {
   if (weather) MISC::SET_WEATHER_TYPE(weather, TRUE, TRUE, FALSE, 0.0f, 2, FALSE);
 }
 
-bool sameClips(const Project &p) {
-  if (p.clips.size() > g_paths.size()) return false;
-  for (size_t i = 0; i < p.clips.size(); ++i)
-    if (p.clips[i].path != g_paths[i]) return false;
-  return true;
+int slotOf(const std::string &path) {
+  for (size_t i = 0; i < g_paths.size(); ++i)
+    if (g_paths[i] == path) return int(i);
+  return -1;
 }
 
-// Clips were moved or removed: the staged ones follow, with nothing placed
-// again. False when the project has a clip that isn't staged.
-bool arrange(const Project &p) {
-  std::vector<int> order;
-  std::vector<bool> used(g_paths.size(), false);
-  for (const ProjectClip &pc : p.clips) {
-    size_t i = 0;
-    while (i < g_paths.size() && (used[i] || g_paths[i] != pc.path)) ++i;
-    if (i == g_paths.size()) return false;
-    used[i] = true;
-    order.push_back(int(i));
-  }
-  for (size_t i = 0; i < used.size(); ++i)
-    if (!used[i]) order.push_back(int(i));
-  replay::arrange(order);
-  std::vector<std::unique_ptr<Clip>> clips;
-  std::vector<std::string> paths;
-  for (int i : order) {
-    clips.push_back(std::move(g_clips[size_t(i)]));
-    paths.push_back(g_paths[size_t(i)]);
-  }
-  g_clips = std::move(clips);
-  g_paths = std::move(paths);
-  return true;
-}
-
-} // namespace
-
-bool open(Project &p, int idx, void (*progress)(float)) {
-  if (idx < 0 || idx >= int(p.clips.size())) return false;
-  // Already staged: the timeline moves on to another clip at once.
-  const bool same = g_open && g_project == &p && sameClips(p);
-  if (same || (g_open && g_project == &p && arrange(p))) {
-    if (!g_clips[size_t(idx)] || g_clips[size_t(idx)]->frames.empty()) {
-      if (!same) close(); // the clip shown before may be gone from the project
-      return false;
-    }
-    g_index = idx;
-    replay::select(idx);
-    applyClockWeather();
-    resetFollowers();
-    return true;
-  }
-  close();
-  g_clips.clear();
-  g_paths.clear();
+// Reads the recordings of the project that aren't there yet.
+std::vector<const Clip *> readMissing(const Project &p) {
   std::vector<const Clip *> list;
   for (const ProjectClip &pc : p.clips) {
+    if (slotOf(pc.path) >= 0) continue;
     auto c = std::make_unique<Clip>();
     if (!loadClip(pc.path, *c)) {
       game::log("session: can't read %s", pc.path.c_str());
@@ -123,22 +82,65 @@ bool open(Project &p, int idx, void (*progress)(float)) {
     g_paths.push_back(pc.path);
     g_clips.push_back(std::move(c));
   }
-  if (g_clips[size_t(idx)]->frames.empty()) return false;
-  for (const auto &c : g_clips)
+  return list;
+}
+
+void clearAreas(const std::vector<const Clip *> &list) {
+  for (const Clip *c : list)
     if (!c->frames.empty())
       nat::clearArea(game::vec(c->header.origin[0], c->header.origin[1], c->header.origin[2]), 80.f);
+}
 
-  if (!replay::stage(list, progress)) {
-    replay::unstage();
+// Shows a staged clip of the project. False if it couldn't be read.
+bool choose(Project &p, int idx) {
+  const int slot = slotOf(p.clips[size_t(idx)].path);
+  if (slot < 0 || g_clips[size_t(slot)]->frames.empty()) return false;
+  g_project = &p;
+  g_index = idx;
+  g_id = p.clips[size_t(idx)].id;
+  g_clip = g_clips[size_t(slot)].get();
+  replay::select(slot);
+  applyClockWeather();
+  resetFollowers();
+  return true;
+}
+
+} // namespace
+
+bool open(Project &p, int idx, void (*progress)(float)) {
+  if (idx < 0 || idx >= int(p.clips.size())) return false;
+  if (g_open && g_project == &p) {
+    const std::vector<const Clip *> more = readMissing(p);
+    bool ready = more.empty(); // all staged: the timeline moves on to another clip at once
+    if (!ready) {
+      clearAreas(more);
+      ready = replay::add(more, progress);
+      if (!ready) game::log("session: too few stand-ins left for the added clips; placing all of them again");
+    }
+    if (ready) {
+      if (choose(p, idx)) return true;
+      // Back to the clip shown before, if it is still in its place.
+      if (g_index >= int(p.clips.size()) || p.clips[size_t(g_index)].id != g_id || !choose(p, g_index)) close();
+      return false;
+    }
+  }
+  close();
+  g_clips.clear();
+  g_paths.clear();
+  const std::vector<const Clip *> list = readMissing(p);
+  const int slot = slotOf(p.clips[size_t(idx)].path);
+  bool ok = !g_clips[size_t(slot)]->frames.empty();
+  if (ok) {
+    clearAreas(list);
+    ok = replay::stage(list, progress);
+    if (!ok) replay::unstage();
+  }
+  if (!ok) {
     g_clips.clear();
     g_paths.clear();
     return false;
   }
-  g_project = &p;
-  g_index = idx;
-  replay::select(idx);
-  applyClockWeather();
-  resetFollowers();
+  choose(p, idx);
 
   // The script camera: Simple Camera's free cam (no collision, no range limit).
   g_HidePlayer = false;     // the player is an actor now
@@ -168,6 +170,7 @@ void close() {
   g_open = false;
   g_index = -1;
   g_project = nullptr;
+  g_clip = nullptr;
   g_clips.clear();
   g_paths.clear();
 }
@@ -175,7 +178,7 @@ void close() {
 bool isOpen() { return g_open; }
 int index() { return g_index; }
 ProjectClip *pclip() { return g_open ? &g_project->clips[size_t(g_index)] : nullptr; }
-const Clip *clip() { return g_open ? g_clips[size_t(g_index)].get() : nullptr; }
+const Clip *clip() { return g_open ? g_clip : nullptr; }
 // The first sample is taken a moment after recording starts (about 0.04 s);
 // starting at 0 held the picture still for the first frame or two.
 float firstSample(const Clip &c) { return c.frames.empty() ? 0.f : fmaxf(0.f, c.frames.front().t); }
@@ -188,8 +191,9 @@ float end() {
 }
 
 const Clip *clipAt(int i) {
-  if (!g_open || i < 0 || i >= int(g_project->clips.size()) || i >= int(g_clips.size()) || g_clips[size_t(i)]->frames.empty()) return nullptr;
-  return g_clips[size_t(i)].get();
+  if (!g_open || i < 0 || i >= int(g_project->clips.size())) return nullptr;
+  const int slot = slotOf(g_project->clips[size_t(i)].path);
+  return slot < 0 || g_clips[size_t(slot)]->frames.empty() ? nullptr : g_clips[size_t(slot)].get();
 }
 float startOf(int i) { const Clip *c = clipAt(i); return c ? fmaxf(firstSample(*c), g_project->clips[size_t(i)].in) : 0.f; }
 float endOf(int i) {
@@ -289,7 +293,7 @@ camtrack::Pose show(float t, bool playing, bool freeCam) {
     nat::gameHud(false);
   }
   replay::apply(t, playing);
-  const Clip &clip = *g_clips[size_t(g_index)];
+  const Clip &clip = *g_clip;
   if (pc.hour < 0 || pc.weather < 0) // the clock and weather as they were at this moment of the recording
     if (const ClipEvent *w = clip.eventAt(kEvWorld, 0xFFFF, t)) {
       int minutes = int(w->v[0] * 60.f + 0.5f) % (24 * 60);
@@ -396,7 +400,7 @@ void refreshWorld() {
 bool gameCamera() { return g_gameCam; }
 bool recordedCamera(float t, camtrack::Pose &out) {
   float p[3], r[3], f;
-  if (!g_open || !g_clips[size_t(g_index)]->cameraAt(t, p, r, f)) return false;
+  if (!g_open || !g_clip->cameraAt(t, p, r, f)) return false;
   out.pos = game::vec(p[0], p[1], p[2]);
   out.pitch = r[0];
   out.yaw = r[2];
@@ -406,7 +410,7 @@ bool recordedCamera(float t, camtrack::Pose &out) {
 }
 bool hasGameCamera() {
   float a[3], b[3], f;
-  return g_open && g_clips[size_t(g_index)]->cameraAt(0, a, b, f);
+  return g_open && g_clip->cameraAt(0, a, b, f);
 }
 void setGameCamera(bool on) {
   g_gameCam = on && hasGameCamera();

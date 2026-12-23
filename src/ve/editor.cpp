@@ -101,7 +101,7 @@ std::string moveKeys() { // "WASD"
 }
 
 // ---- State -------------------------------------------------------------------
-enum class Screen { Main, NewName, NewClips, LoadProject, Clips, Project, Busy, Confirm };
+enum class Screen { Main, NewName, NewClips, AddClips, LoadProject, Clips, Project, Busy, Confirm };
 Screen g_screen = Screen::Main;
 bool g_musicOn = true; // MenuMusic
 bool g_open = false;
@@ -111,7 +111,7 @@ float g_screenAt = 0;
 Project g_project;
 std::vector<Clip> g_clipList;           // headers
 std::vector<Project> g_projectList;
-std::vector<bool> g_picked;
+std::vector<int> g_picked;              // how many times each clip goes into the project
 std::string g_nameBuf;
 std::string g_message;                  // a line under the panel (errors, "saved")
 double g_messageUntil = 0;
@@ -451,7 +451,7 @@ void confirm(const std::string &q, std::function<void()> yes) {
 // ---- Screens ------------------------------------------------------------------
 void refreshClips() {
   g_clipList = listClips();
-  g_picked.assign(g_clipList.size(), false);
+  g_picked.assign(g_clipList.size(), 0);
 }
 
 void openProject(Project p);
@@ -538,40 +538,58 @@ void screenNewName() {
   }
 }
 
+// The clips to choose from, each as many times as wanted. True once the choice
+// is made, with the picked clips in the order listed.
+bool pickClips(const char *action, const char *order, std::vector<ProjectClip> &out) {
+  constexpr int kMost = 20;
+  std::vector<std::string> names, info, pics;
+  std::vector<bool> checks;
+  int count = 0;
+  for (size_t i = 0; i < g_clipList.size(); ++i) {
+    const Clip &c = g_clipList[i];
+    names.push_back(c.name);
+    info.push_back((g_picked[i] > 1 ? "x" + std::to_string(g_picked[i]) + "    " : "") + fmtTime(c.duration()));
+    pics.push_back(c.path);
+    checks.push_back(g_picked[i] > 0);
+  }
+  const Columns at = columns();
+  const int pick = list(names, &info, at.bx, at.by, at.bw, 10, &checks, false, &pics);
+  if (pick >= 0) g_picked[size_t(pick)] = g_picked[size_t(pick)] ? 0 : 1;
+  const int step = int(right() || hit("More")) - int(left() || hit("Fewer"));
+  if (!g_clipList.empty()) {
+    int &times = g_picked[size_t(g_focus)];
+    times = std::min(std::max(times + step, 0), kMost);
+    for (int k : g_picked) count += k;
+    const Clip &c = g_clipList[size_t(g_focus)];
+    char b[256];
+    snprintf(b, sizeof(b), "Recorded %s\nLength %s, used %d time%s\n%d clip%s selected. %s", fmtDate(c.header.createdUnix).c_str(),
+             fmtTime(c.duration()).c_str(), times, times == 1 ? "" : "s", count, count == 1 ? "" : "s", order);
+    preview(at, c.path, c.name.c_str(), b);
+  } else {
+    text("No clips yet. Record one in the game first.", at.bx, at.by, Font::Regular, 26.f, col::TextMed);
+  }
+  messageLine(at.bx, H() - 140.f);
+  hintsBar({{action, g(Act::CreateProject)}, {"More", g("Right", "D-pad Right")}, {"Fewer", g("Left", "D-pad Left")},
+            {"Toggle", g("Enter", "A")}, {"Back", g("Esc", "B")}});
+  if (!binds::pressed(Act::CreateProject) && !hit(action)) return false;
+  if (!count) { say("Pick at least one clip."); return false; }
+  for (size_t i = 0; i < g_clipList.size(); ++i)
+    for (int k = 0; k < g_picked[i]; ++k) {
+      ProjectClip pc; // each its own: trim, speed, keyframes and look
+      pc.path = g_clipList[i].path;
+      pc.name = g_clipList[i].name;
+      out.push_back(pc);
+    }
+  return true;
+}
+
 void screenNewClips() {
   backdrop();
   header("Select Clips", g_nameBuf.c_str());
-  std::vector<std::string> names, info, pics;
-  for (const Clip &c : g_clipList) {
-    names.push_back(c.name);
-    info.push_back(fmtTime(c.duration()));
-    pics.push_back(c.path);
-  }
-  const Columns at = columns();
-  int pick = list(names, &info, at.bx, at.by, at.bw, 10, &g_picked, false, &pics);
-  if (pick >= 0) g_picked[size_t(pick)] = !g_picked[size_t(pick)];
-  int count = int(std::count(g_picked.begin(), g_picked.end(), true));
-  if (!g_clipList.empty()) {
-    const Clip &c = g_clipList[size_t(g_focus)];
-    char b[256];
-    snprintf(b, sizeof(b), "Recorded %s\nLength %s\n%d clip%s selected. They play in the order listed.",
-             fmtDate(c.header.createdUnix).c_str(), fmtTime(c.duration()).c_str(), count, count == 1 ? "" : "s");
-    preview(at, c.path, c.name.c_str(), b);
-  }
-  messageLine(at.bx, H() - 140.f);
-  hintsBar({{"Create Project", g(Act::CreateProject)}, {"Toggle", g("Enter", "A")}, {"Back", g("Esc", "B")}});
-  if (binds::pressed(Act::CreateProject) || hit("Create Project")) {
-    if (!count) { say("Pick at least one clip."); return; }
-    Project p;
+  Project p;
+  if (pickClips("Create Project", "They play in the order listed.", p.clips)) {
     p.name = g_nameBuf;
     p.path = projectPath(p.name);
-    for (size_t i = 0; i < g_clipList.size(); ++i)
-      if (g_picked[i]) {
-        ProjectClip pc;
-        pc.path = g_clipList[i].path;
-        pc.name = g_clipList[i].name;
-        p.clips.push_back(pc);
-      }
     if (!p.save()) { say("Couldn't save the project file."); return; }
     openProject(p);
   } else if (back()) {
@@ -897,7 +915,7 @@ void undo(bool redo) {
   g_undoTag.clear();
   g_playing = false;
   bool same = s.clips.size() == g_project.clips.size();
-  for (size_t i = 0; same && i < s.clips.size(); ++i) same = s.clips[i].path == g_project.clips[i].path;
+  for (size_t i = 0; same && i < s.clips.size(); ++i) same = s.clips[i].id == g_project.clips[i].id;
   g_project.clips = std::move(s.clips);
   if (!same) {
     if (!stageClip(s.index)) return;
@@ -947,6 +965,38 @@ void openProject(Project p) {
   g_screenAt = vui::time();
   if (g_project.clips.empty() || !stageClip(0)) {
     go(Screen::Main);
+  }
+}
+
+// Puts clips in after the one being edited and goes to the first of them. A
+// recording that is in the project already is there at once; others load.
+bool insertClips(const std::vector<ProjectClip> &add) {
+  const int i = session::index();
+  saveUndo("");
+  keepView();
+  const std::vector<ProjectClip> before = g_project.clips;
+  g_project.clips.insert(g_project.clips.begin() + i + 1, add.begin(), add.end());
+  if (stageClip(i + 1)) return true;
+  g_project.clips = before;
+  if (!g_undo.empty()) g_undo.pop_back();
+  stageClip(i);
+  say("That clip couldn't be placed, so nothing was added.", 4.f);
+  return false;
+}
+
+// Add Clips, from inside a project. The scene stays placed behind the menu.
+void screenAddClips() {
+  if (!session::isOpen()) { go(Screen::Main); return; }
+  session::setInput(false);
+  session::show(g_t, false, true);
+  backdrop();
+  header("Add Clips", g_project.name.c_str());
+  std::vector<ProjectClip> add;
+  if (pickClips("Add to Project", "They go in after the current clip.", add)) {
+    g_screen = Screen::Project;
+    if (insertClips(add)) say(add.size() == 1 ? "Clip added." : std::to_string(add.size()) + " clips added.");
+  } else if (back()) {
+    g_screen = Screen::Project;
   }
 }
 
@@ -1500,6 +1550,28 @@ std::vector<Row> rowsFor(int tab) {
         stageClip(to);
       };
       r.noUndo = true;
+      rows.push_back(r);
+    }
+    {
+      Row r;
+      r.label = "Add Clips...";
+      r.desc = "Put more recordings in after this clip. The same one can be used as often as you like.";
+      r.activate = [] {
+        g_playing = false;
+        sound::stop();
+        refreshClips();
+        go(Screen::AddClips);
+      };
+      r.noUndo = true;
+      rows.push_back(r);
+      r.label = "Duplicate Clip";
+      r.desc = "Put a copy after this clip, with its trim, keyframes and look. Change either without touching the other.";
+      r.activate = [] {
+        keepView(); // the copy opens with the same camera
+        ProjectClip copy = *session::pclip();
+        copy.id = newClipId();
+        if (insertClips({copy})) say("Clip duplicated. This is the copy.");
+      };
       rows.push_back(r);
     }
     {
@@ -2487,6 +2559,7 @@ void tick() {
   case Screen::Main: screenMain(); break;
   case Screen::NewName: screenNewName(); break;
   case Screen::NewClips: screenNewClips(); break;
+  case Screen::AddClips: screenAddClips(); break;
   case Screen::LoadProject: screenLoad(); break;
   case Screen::Clips: screenClips(); break;
   case Screen::Project: screenProject(); break;

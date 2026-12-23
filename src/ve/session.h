@@ -16,6 +16,8 @@ namespace ve::session {
 // Open clip `index` of the project. The first call stages every clip of the
 // project (progress(0..1) while it does); after that, opening another clip of
 // the same project is instant, so playback runs on from one clip to the next.
+// A recording the project uses more than once is staged once, and one added
+// since is staged by itself, beside those already there.
 // False if the clip file can't be read or nothing could be staged.
 bool open(Project &p, int index, void (*progress)(float));
 void close();                 // unstage, camera back to the game, effects cleared

@@ -58,6 +58,11 @@ Settings lerpSettings(const Settings &a, const Settings &b, float k) {
   return o;
 }
 
+uint32_t newClipId() {
+  static uint32_t s_last = 0;
+  return ++s_last;
+}
+
 void sortKeys(ProjectClip &c) {
   std::stable_sort(c.keys.begin(), c.keys.end(), [](const Keyframe &a, const Keyframe &b) { return a.t < b.t; });
 }

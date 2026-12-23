@@ -18,7 +18,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 
 **Edit**
 - Open **Vice Editor** from the pause menu. The menus are drawn in the game's own style.
-- Name a project, pick your clips, and trim and arrange them on a timeline.
+- Name a project, pick your clips, and trim and arrange them on a timeline. Add more clips at any time, and use the same one as often as you like.
 - Fly the camera with no distance limit and no collision.
 - Set keyframes with Cut, Linear, Smooth, Ease In, Ease Out or Spline between them.
 - Let the camera look at, follow, chase or ride along with the player, a car or anyone else in the clip.

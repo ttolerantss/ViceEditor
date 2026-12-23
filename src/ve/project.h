@@ -112,7 +112,10 @@ struct Light {
   float aim[2] = {-20.f, 0.f};   // pitch, yaw (deg, world) when not aiming at the target
 };
 
+uint32_t newClipId();            // never the same twice while the game runs
+
 struct ProjectClip {
+  uint32_t id = newClipId();     // tells copies of one recording apart; not saved, kept by undo
   std::string path;              // .veclip
   std::string name;
   float in = 0, out = -1;        // trim (s); out < 0 = to the end

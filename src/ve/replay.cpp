@@ -1332,6 +1332,40 @@ void fireShots(Stage &st, float t, bool playing) {
   }
 }
 
+// Recorded shots are fired by the player: no police for them, and no ammo gone.
+void allowShots(const Clip &c) {
+  if (g_endless) return;
+  for (const ClipEvent &e : c.events)
+    if (e.kind == kEvWeapon && (e.flags & 1)) {
+      g_endless = true;
+      nat::endlessClip(game::playerPed(), true);
+      nat::policeIgnore(game::playerPed(), true);
+      return;
+    }
+}
+
+int standInTotal() { return std::max(0, paths::iniInt("StandInTotal", 160)); }
+
+// Stages g_stages[from] and on, from what is left of the stand-ins.
+void stageFrom(size_t from, void (*progress)(float)) {
+  const size_t n = g_stages.size() - from;
+  int toStage = 0;
+  for (size_t i = from; i < g_stages.size(); ++i) toStage += g_stages[i].clip && !g_stages[i].clip->frames.empty();
+  for (size_t i = 0; i < n; ++i) {
+    Stage &st = g_stages[from + i];
+    if (!st.clip || st.clip->frames.empty()) continue;
+    allowShots(*st.clip);
+    st.shots = shots::find(*st.clip);
+    // An equal share each, and what one clip doesn't need goes to the next ones.
+    // First come first served, a third clip got 2 of its 192 people and cars.
+    const int share = g_left / std::max(1, toStage--);
+    g_budget = share;
+    stageOne(st, progress, float(i) / float(n), float(i + 1) / float(n));
+    g_left -= share - g_budget;
+  }
+  if (progress) progress(1.f);
+}
+
 } // namespace
 
 bool stage(const std::vector<const Clip *> &clips, void (*progress)(float)) {
@@ -1370,40 +1404,36 @@ bool stage(const std::vector<const Clip *> &clips, void (*progress)(float)) {
   g_replayWeapons = paths::iniInt("ReplayWeapons", 1) == 1;
   g_playerWeapon = nat::currentWeapon(player);
   g_stages.resize(clips.size());
-  g_left = std::max(0, paths::iniInt("StandInTotal", 160));
+  g_left = standInTotal();
   g_wantedBefore = nat::wantedLevel(player);
-  // Recorded shots are fired by the player: no police for them, and no ammo gone.
-  for (const Clip *c : clips)
-    if (c && !g_endless)
-      for (const ClipEvent &e : c->events)
-        if (e.kind == kEvWeapon && (e.flags & 1)) {
-          g_endless = true;
-          nat::endlessClip(player, true);
-          nat::policeIgnore(player, true);
-          break;
-        }
-  int toStage = 0;
-  for (const Clip *c : clips) toStage += c && !c->frames.empty();
+  for (size_t i = 0; i < clips.size(); ++i) g_stages[i].clip = clips[i];
+  stageFrom(0, progress);
   size_t total = 0;
-  for (size_t i = 0; i < clips.size(); ++i) {
-    g_stages[i].clip = clips[i];
-    if (!clips[i] || clips[i]->frames.empty()) continue;
-    g_stages[i].shots = shots::find(*clips[i]);
-    // An equal share each, and what one clip doesn't need goes to the next ones.
-    // First come first served, a third clip got 2 of its 192 people and cars.
-    const int share = g_left / std::max(1, toStage--);
-    g_budget = share;
-    stageOne(g_stages[i], progress, float(i) / float(clips.size()), float(i + 1) / float(clips.size()));
-    g_left -= share - g_budget;
-    total += g_stages[i].actors.size();
-  }
-  if (progress) progress(1.f);
+  for (const Stage &st : g_stages) total += st.actors.size();
   g_staged = true;
   if (!total) {
     unstage();
     return false;
   }
   select(0);
+  return true;
+}
+
+bool add(const std::vector<const Clip *> &clips, void (*progress)(float)) {
+  if (!g_staged || clips.empty()) return false;
+  if (g_left / int(clips.size()) < standInTotal() / int(g_stages.size() + clips.size())) return false;
+  if (Stage *s = cur()) { // as before going to another clip
+    leaveCars();
+    deactivate(*s);
+  }
+  g_active = -1;
+  nat::timeScale(1.0f); // the world must run while staging
+  for (const Clip *c : clips)
+    if (c && ownCarDamaged(*c)) g_ownCarPlays = false; // from here on; an earlier clip may have it
+  const size_t from = g_stages.size();
+  g_stages.resize(from + clips.size());
+  for (size_t i = 0; i < clips.size(); ++i) g_stages[from + i].clip = clips[i];
+  stageFrom(from, progress);
   return true;
 }
 
@@ -1549,18 +1579,6 @@ void select(int index) {
   g_active = index;
   remakeMissing(g_stages[size_t(index)]);
   activate(g_stages[size_t(index)]);
-}
-
-void arrange(const std::vector<int> &order) {
-  if (order.size() != g_stages.size()) return;
-  std::vector<Stage> now;
-  int active = -1;
-  for (size_t i = 0; i < order.size(); ++i) {
-    if (order[i] == g_active) active = int(i);
-    now.push_back(std::move(g_stages[size_t(order[i])]));
-  }
-  g_stages = std::move(now);
-  g_active = active;
 }
 
 Entity actorOf(uint32_t id) {
