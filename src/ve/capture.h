@@ -22,6 +22,7 @@ bool ready();            // a Present was seen and the game's queue is known
 
 // Ask for the next presented frame. Script thread; poll done().
 void request();
+void cancel();           // no longer wanted (a grab already under way still finishes)
 bool done();             // the requested frame arrived (or failed)
 bool ok();               // ... and was captured
 // The last captured frame, RGBA8, tightly packed.

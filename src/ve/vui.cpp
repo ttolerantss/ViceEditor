@@ -29,7 +29,7 @@ namespace ve::vui {
 namespace {
 
 // ---- Display list ----------------------------------------------------------
-enum class Op : uint8_t { Rect, Gradient, Outline, Line, Text, PushClip, PopClip, Icon }; // Icon: align is which one
+enum class Op : uint8_t { Rect, Gradient, Outline, Line, Text, PushClip, PopClip, Icon, Image }; // Icon: align is which one; Image: str the file, c1 its stamp
 struct Prim {
   Op op;
   Font font;
@@ -61,6 +61,37 @@ template <class T> void drop(T *&p) {
   p = nullptr;
 }
 
+// Straight-alpha RGBA of a decoder's first frame.
+bool pixelsOf(IWICImagingFactory *wic, IWICBitmapDecoder *dec, std::vector<uint8_t> &out, UINT &w, UINT &h) {
+  IWICBitmapFrameDecode *frame = nullptr;
+  IWICFormatConverter *conv = nullptr;
+  bool ok = SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+            SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0,
+                                       WICBitmapPaletteTypeCustom)) &&
+            SUCCEEDED(conv->GetSize(&w, &h)) && w && h && w <= 4096 && h <= 4096;
+  if (ok) {
+    out.resize(size_t(w) * h * 4);
+    ok = SUCCEEDED(conv->CopyPixels(nullptr, w * 4, UINT(out.size()), out.data()));
+  }
+  if (!ok) out.clear();
+  drop(conv);
+  drop(frame);
+  return ok;
+}
+
+bool readPicture(const std::wstring &file, std::vector<uint8_t> &out, UINT &w, UINT &h) {
+  const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  IWICImagingFactory *wic = nullptr;
+  IWICBitmapDecoder *dec = nullptr;
+  bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+            SUCCEEDED(wic->CreateDecoderFromFilename(file.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) &&
+            pixelsOf(wic, dec, out, w, h);
+  drop(dec);
+  drop(wic);
+  if (SUCCEEDED(co)) CoUninitialize();
+  return ok;
+}
+
 void loadSheet() {
   HMODULE me = nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
@@ -76,26 +107,15 @@ void loadSheet() {
   IWICImagingFactory *wic = nullptr;
   IWICStream *stream = nullptr;
   IWICBitmapDecoder *dec = nullptr;
-  IWICBitmapFrameDecode *frame = nullptr;
-  IWICFormatConverter *conv = nullptr;
   bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
             SUCCEEDED(wic->CreateStream(&stream)) &&
             SUCCEEDED(stream->InitializeFromMemory(static_cast<BYTE *>(png), SizeofResource(me, res))) &&
             SUCCEEDED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnLoad, &dec)) &&
-            SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
-            SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0,
-                                       WICBitmapPaletteTypeCustom)) &&
-            SUCCEEDED(conv->GetSize(&g_sheetW, &g_sheetH));
-  if (ok) {
-    g_sheet.resize(size_t(g_sheetW) * g_sheetH * 4);
-    ok = SUCCEEDED(conv->CopyPixels(nullptr, g_sheetW * 4, UINT(g_sheet.size()), g_sheet.data()));
-  }
+            pixelsOf(wic, dec, g_sheet, g_sheetW, g_sheetH);
   if (!ok) {
     g_sheet.clear();
     hostLog("ui: the icon sheet couldn't be read");
   }
-  drop(conv);
-  drop(frame);
   drop(dec);
   drop(stream);
   drop(wic);
@@ -385,6 +405,67 @@ inline void rgbaF(uint32_t c, float &r, float &g, float &b, float &a) {
   a = (c & 255) / 255.f;
 }
 
+// Pictures on screen lately, by file. Only the thread that draws touches this.
+struct Picture {
+  uint32_t stamp = 0, canvas = 0;
+  ID2D1Bitmap *bmp = nullptr;
+  uint64_t used = 0;
+};
+std::unordered_map<std::wstring, Picture> g_pictures;
+uint64_t g_pictureUse = 0;
+constexpr size_t kMaxPictures = 24;
+int g_pictureReads = 0; // this frame: a list opening mustn't stop the drawing for ten files
+
+void freePicture(Picture &p, const vise_draw_api_v1 *d) {
+  drop(p.bmp);
+  if (p.canvas && d) d->destroy_canvas(d->ctx, p.canvas);
+  p.canvas = 0;
+}
+void freePictures(const vise_draw_api_v1 *d) {
+  for (auto &e : g_pictures) freePicture(e.second, d);
+  g_pictures.clear();
+}
+
+// One of rt (our window) and d (VISE's overlay) is given. False: not read yet.
+bool pictureFor(const std::wstring &file, uint32_t stamp, ID2D1RenderTarget *rt, const vise_draw_api_v1 *d, Picture &out) {
+  auto it = g_pictures.find(file);
+  if (it == g_pictures.end() || it->second.stamp != stamp) {
+    if (g_pictureReads >= 2) return false;
+    ++g_pictureReads;
+    if (it != g_pictures.end()) freePicture(it->second, d);
+    else if (g_pictures.size() >= kMaxPictures) {
+      auto old = g_pictures.begin();
+      for (auto i = g_pictures.begin(); i != g_pictures.end(); ++i)
+        if (i->second.used < old->second.used) old = i;
+      freePicture(old->second, d);
+      g_pictures.erase(old);
+    }
+    Picture &p = g_pictures[file];
+    p.stamp = stamp; // a file that can't be read isn't tried again until it changes
+    std::vector<uint8_t> px;
+    UINT w = 0, h = 0;
+    if (readPicture(file, px, w, h)) {
+      if (rt) {
+        for (size_t i = 0; i < px.size(); i += 4) std::swap(px[i], px[i + 2]); // no transparency in a JPEG
+        rt->CreateBitmap(D2D1::SizeU(w, h), px.data(), w * 4,
+                         D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &p.bmp);
+      } else if ((p.canvas = d->create_canvas(d->ctx, w, h)) != 0) {
+        d->update_canvas(d->ctx, p.canvas, px.data(), px.size(), w * 4);
+      }
+    }
+    it = g_pictures.find(file);
+  }
+  it->second.used = ++g_pictureUse;
+  out = it->second;
+  return true;
+}
+
+bool hasImage(const std::vector<Prim> &list) {
+  for (const Prim &p : list)
+    if (p.op == Op::Image) return true;
+  return false;
+}
+
 bool hasCanvases(const vise_draw_api_v1 *d) {
   return d->size >= offsetof(vise_draw_api_v1, destroy_canvas) + sizeof(void *);
 }
@@ -407,9 +488,11 @@ void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
     std::lock_guard<std::mutex> lock(g_listLock);
     list = g_ready;
   }
+  const bool canvases = hasCanvases(d);
+  g_pictureReads = 0;
+  if (!g_pictures.empty() && canvases && !hasImage(list)) freePictures(d);
   if (list.empty()) return;
   const float s = d->viewport_height / 1080.f; // virtual -> device
-  const bool canvases = hasCanvases(d);
   float r, g, b, a, r1, g1, b1, a1;
   for (const Prim &p : list) {
     switch (p.op) {
@@ -440,6 +523,12 @@ void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
     case Op::PopClip:
       if (canvases) d->pop_clip_rect(d->ctx);
       break;
+    case Op::Image: {
+      Picture pic;
+      if (canvases && pictureFor(p.str, p.c1, nullptr, d, pic) && pic.canvas)
+        d->draw_canvas(d->ctx, pic.canvas, p.x * s, p.y * s, p.w * s, p.h * s, 1.f, 1.f, 1.f, p.f);
+      break;
+    }
     case Op::Icon: { // no part of a canvas can be drawn: the whole sheet, clipped to the icon
       static uint32_t s_sheet = 0;
       if (!canvases || g_sheet.empty()) break;
@@ -543,6 +632,8 @@ void paintList(ID2D1RenderTarget *rt, const std::vector<Prim> &list, float s) {
   rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush);
   if (!brush) return;
   int clips = 0;
+  g_pictureReads = 0;
+  if (!g_pictures.empty() && !hasImage(list)) freePictures(nullptr);
   for (const Prim &p : list) {
     D2D1_RECT_F r = D2D1::RectF(p.x * s, p.y * s, (p.x + p.w) * s, (p.y + p.h) * s);
     switch (p.op) {
@@ -587,6 +678,12 @@ void paintList(ID2D1RenderTarget *rt, const std::vector<Prim> &list, float s) {
         --clips;
       }
       break;
+    case Op::Image: {
+      Picture pic;
+      if (!pictureFor(p.str, p.c1, rt, nullptr, pic)) g_dirty = true; // the rest on the next repaint
+      else if (pic.bmp) rt->DrawBitmap(pic.bmp, r, p.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+      break;
+    }
     case Op::Icon:
       if (ID2D1Bitmap *b = sheetOn(rt)) {
         const IconAt &i = kIcons[p.align];
@@ -670,6 +767,7 @@ DWORD WINAPI windowThread(void *) {
       if (shown) ShowWindow(wnd, SW_HIDE);
       shown = false;
       if (dirty) g_dirty = false;
+      if (list.empty() && !g_pictures.empty()) freePictures(nullptr);
       continue;
     }
     POINT org{0, 0};
@@ -697,6 +795,7 @@ DWORD WINAPI windowThread(void *) {
     paintList(rt, list, float(h) / 1080.f);
     if (rt->EndDraw() == D2DERR_RECREATE_TARGET) {
       drop(g_sheetBmp);
+      freePictures(nullptr);
       rt->Release();
       rt = nullptr;
       if (FAILED(d2d->CreateDCRenderTarget(&props, &rt))) return 0;
@@ -782,6 +881,18 @@ void outline(float x, float y, float w, float h, uint32_t c, float thick, float 
 }
 void line(float x1, float y1, float x2, float y2, uint32_t c, float thick) {
   push({Op::Line, Font::Regular, 0, false, x1, y1, x2, y2, c, 0, thick, {}});
+}
+void image(const std::string &file, uint32_t stamp, float x, float y, float w, float h, float o) {
+  if (file.empty() || !stamp || o <= 0.f) return;
+  std::wstring name; // paths here are in the system's own code page
+  int n = MultiByteToWideChar(CP_ACP, 0, file.c_str(), int(file.size()), nullptr, 0);
+  name.resize(size_t(n > 0 ? n : 0));
+  if (n > 0) MultiByteToWideChar(CP_ACP, 0, file.c_str(), int(file.size()), name.data(), n);
+  push({Op::Image, Font::Regular, 0, false, x, y, w, h, 0, stamp, o, std::move(name)});
+}
+void playIcon(float cx, float cy, float h, float o) {
+  const float w = h * kIcons[Play].w / kIconH;
+  push({Op::Icon, Font::Regular, uint8_t(Play), false, cx - w * 0.5f, cy - h * 0.5f, w, h, 0, 0, o, {}});
 }
 void pushClip(float x, float y, float w, float h) { push({Op::PushClip, Font::Regular, 0, false, x, y, w, h, 0, 0, 0, {}}); }
 void popClip() { push({Op::PopClip, Font::Regular, 0, false, 0, 0, 0, 0, 0, 0, 0, {}}); }

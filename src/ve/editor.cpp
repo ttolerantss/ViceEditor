@@ -2,6 +2,7 @@
 #include "editor.h"
 #include "basis.h"
 #include "binds.h"
+#include "camdrive.h"
 #include "camera.h"
 #include "capture.h"
 #include "effects.h"
@@ -16,6 +17,7 @@
 #include "replay.h"
 #include "session.h"
 #include "sound.h"
+#include "thumbs.h"
 #include "music.h"
 #include "vui.h"
 #include "world.h"
@@ -287,6 +289,13 @@ void messageLine(float x, float y) {
   if (!g_message.empty() && game::now() < g_messageUntil) text(g_message, x, y, Font::Regular, 22.f, col::Warning);
 }
 
+// The picture of a clip or project, or a plate where one is missing.
+void picture(const std::string &of, float x, float y, float w, float h, float a) {
+  plate(x, y, w, h, a);
+  if (uint32_t s = thumbs::stamp(of)) image(thumbs::fileFor(of), s, x, y, w, h, a);
+  else playIcon(x + w * 0.5f, y + h * 0.5f, h * 0.45f, 0.35f * a);
+}
+
 constexpr float kListRow = 68.f; // from one row to the next
 
 // Scrolls so the focused row shows. Moving with the keys keeps two more rows in
@@ -301,7 +310,8 @@ void followFocus(int &scroll, int focus, int n, int visible, int moved) {
 // twoClicks: the first click picks a row, a second one accepts it (lists where
 // other prompts act on the picked row, so passing over it must not pick it).
 int list(const std::vector<std::string> &items, const std::vector<std::string> *right, float x, float y, float w,
-         int visible, const std::vector<bool> *checks = nullptr, bool twoClicks = false) {
+         int visible, const std::vector<bool> *checks = nullptr, bool twoClicks = false,
+         const std::vector<std::string> *pictures = nullptr) {
   const float rowH = kListRow - 4.f; // the game's 64 px rows, close together on plates as in the Rockstar Editor
   int n = int(items.size());
   if (n == 0) return -1;
@@ -337,7 +347,12 @@ int list(const std::vector<std::string> &items, const std::vector<std::string> *
       if (on) rect(tx + 5.f, ry + 25.f, 14.f, 14.f, withAlpha(i == g_focus ? col::TextDark : col::Accent, a), 2.f);
       tx += 40.f;
     }
-    text(fit(items[size_t(i)], Font::Regular, 26.f, w - 240.f), tx, ry + 16.f, Font::Regular, 26.f, tc);
+    if (pictures) { // 16:9, as high as the row allows
+      picture((*pictures)[size_t(i)], tx, ry + 5.f, 96.f, 54.f, a);
+      tx += 112.f;
+    }
+    const float side = right ? measure((*right)[size_t(i)], Font::Regular, 24.f) + 32.f : 16.f;
+    text(fit(items[size_t(i)], Font::Regular, 26.f, x + w - tx - side), tx, ry + 16.f, Font::Regular, 26.f, tc);
     if (right && i < int(right->size()))
       text((*right)[size_t(i)], rx + w - 16.f, ry + 18.f, Font::Regular, 24.f, i == g_focus ? tc : withAlpha(col::TextMed, a), Right);
   }
@@ -378,6 +393,52 @@ void infoPanel(float x, float y, float w, float h, const char *title, const std:
     }
   }
   if (!lineS.empty()) flush();
+}
+
+// Where the menus with pictures put things: the list, then a 16:9 picture with
+// the details under it, both ending level with the list.
+struct Columns { float bx = 96.f, by = 240.f, bw, px, pw, ph; };
+Columns columns() {
+  Columns c;
+  c.bw = fmaxf(520.f, W() - 1008.f);
+  c.px = c.bx + c.bw + 48.f;
+  c.pw = W() - c.px - 96.f;
+  c.ph = fminf(c.pw * 9.f / 16.f, 432.f);
+  return c;
+}
+void preview(const Columns &c, const std::string &of, const char *title, const std::string &body) {
+  const float a = fadeIn(g_screenAt), w = c.ph * 16.f / 9.f;
+  picture(of, c.px + (c.pw - w) * 0.5f, c.by, w, c.ph, a);
+  infoPanel(c.px, c.by + c.ph + 8.f, c.pw, 676.f - c.ph - 8.f, title, body);
+}
+
+// What a project's file says, read once until it changes.
+const Project &contents(const Project &listed) {
+  static std::vector<Project> s_read;
+  for (Project &p : s_read)
+    if (p.path == listed.path) {
+      if (p.modified != listed.modified) {
+        Project fresh;
+        loadProject(listed.path, fresh);
+        p = std::move(fresh);
+        p.path = listed.path;
+        p.modified = listed.modified;
+      }
+      return p;
+    }
+  Project fresh;
+  loadProject(listed.path, fresh);
+  fresh.path = listed.path;
+  fresh.modified = listed.modified;
+  s_read.push_back(std::move(fresh));
+  return s_read.back();
+}
+// Its own picture, or until it has one, its first clip's that does.
+std::string pictureOf(const Project &listed) {
+  if (thumbs::stamp(listed.path)) return listed.path;
+  for (const ProjectClip &c : contents(listed).clips)
+    if (thumbs::stamp(c.path)) return c.path;
+  return listed.path;
 }
 
 void confirm(const std::string &q, std::function<void()> yes) {
@@ -480,26 +541,24 @@ void screenNewName() {
 void screenNewClips() {
   backdrop();
   header("Select Clips", g_nameBuf.c_str());
-  std::vector<std::string> names, info;
+  std::vector<std::string> names, info, pics;
   for (const Clip &c : g_clipList) {
     names.push_back(c.name);
     info.push_back(fmtTime(c.duration()));
+    pics.push_back(c.path);
   }
-  float bx = 96.f, by = 240.f, bw = 760.f;
-  int pick = list(names, &info, bx, by, bw, 10, &g_picked);
+  const Columns at = columns();
+  int pick = list(names, &info, at.bx, at.by, at.bw, 10, &g_picked, false, &pics);
   if (pick >= 0) g_picked[size_t(pick)] = !g_picked[size_t(pick)];
   int count = int(std::count(g_picked.begin(), g_picked.end(), true));
-  float px = bx + bw + 48.f;
   if (!g_clipList.empty()) {
     const Clip &c = g_clipList[size_t(g_focus)];
     char b[256];
-    snprintf(b, sizeof(b), "Recorded %s\nLength %s\n%u entities, %u samples\n\n%d clip%s selected. Clips play in the "
-                           "order listed here; you can reorder them later.",
-             fmtDate(c.header.createdUnix).c_str(), fmtTime(c.duration()).c_str(), c.header.entityCount,
-             c.header.frameCount, count, count == 1 ? "" : "s");
-    infoPanel(px, by, W() - px - 96.f, 420.f, c.name.c_str(), b);
+    snprintf(b, sizeof(b), "Recorded %s\nLength %s\n%d clip%s selected. They play in the order listed.",
+             fmtDate(c.header.createdUnix).c_str(), fmtTime(c.duration()).c_str(), count, count == 1 ? "" : "s");
+    preview(at, c.path, c.name.c_str(), b);
   }
-  messageLine(px, by + 440.f);
+  messageLine(at.bx, H() - 140.f);
   hintsBar({{"Create Project", g(Act::CreateProject)}, {"Toggle", g("Enter", "A")}, {"Back", g("Esc", "B")}});
   if (binds::pressed(Act::CreateProject) || hit("Create Project")) {
     if (!count) { say("Pick at least one clip."); return; }
@@ -523,19 +582,31 @@ void screenNewClips() {
 void screenLoad() {
   backdrop();
   header("Load Project", nullptr);
-  std::vector<std::string> names, dates;
+  std::vector<std::string> names, dates, pics;
   for (const Project &p : g_projectList) {
     names.push_back(p.name);
     dates.push_back(fmtDate(p.modified));
+    pics.push_back(p.path);
   }
-  float bx = 96.f, by = 240.f, bw = 760.f;
+  // Only the rows on screen are looked up: reading every project would hold up the menu.
+  for (int i = std::max(0, g_scroll - 2); i < int(pics.size()) && i < g_scroll + 12; ++i) pics[size_t(i)] = pictureOf(g_projectList[size_t(i)]);
+  const Columns at = columns();
+  const float bx = at.bx, by = at.by;
   if (names.empty()) {
     text("No saved projects.", bx, by, Font::Regular, 26.f, col::TextMed);
     hintsBar({{"Back", g("Esc", "B")}});
     if (back()) go(Screen::Main);
     return;
   }
-  int pick = list(names, &dates, bx, by, bw, 10, nullptr, true);
+  int pick = list(names, &dates, bx, by, at.bw, 10, nullptr, true, &pics);
+  {
+    const Project &p = g_projectList[size_t(g_focus)], &in = contents(p);
+    std::string body = "Edited " + fmtDate(p.modified) + "\n" + std::to_string(in.clips.size()) + (in.clips.size() == 1 ? " clip" : " clips");
+    std::string clipNames;
+    for (const ProjectClip &c : in.clips) clipNames += (clipNames.empty() ? "" : ", ") + c.name;
+    if (!clipNames.empty()) body += "\n" + fit(clipNames, Font::Regular, 24.f, at.pw - 68.f);
+    preview(at, pictureOf(p), p.name.c_str(), body);
+  }
   messageLine(bx, H() - 140.f);
   hintsBar({{"Delete", g(Act::Delete)}, {"Load", g("Enter", "A")}, {"Back", g("Esc", "B")}});
   if (pick >= 0) {
@@ -556,12 +627,14 @@ void screenLoad() {
 void screenClips() {
   backdrop();
   header("Clip Management", nullptr);
-  std::vector<std::string> names, info;
+  std::vector<std::string> names, info, pics;
   for (const Clip &c : g_clipList) {
     names.push_back(c.name);
     info.push_back(fmtTime(c.duration()));
+    pics.push_back(c.path);
   }
-  float bx = 96.f, by = 240.f, bw = 760.f;
+  const Columns at = columns();
+  const float bx = at.bx, by = at.by, bw = at.bw;
   if (names.empty()) {
     char b[160];
     snprintf(b, sizeof(b), "No clips yet. In the game, press %s to start and stop recording.", recorder::keyName().c_str());
@@ -572,7 +645,7 @@ void screenClips() {
   }
   static bool renaming = false;
   static std::string newName;
-  float px = bx + bw + 48.f;
+  const float px = at.px;
   if (renaming) {
     typeInto(newName, 40);
     plate(px, by, W() - px - 96.f, 96.f);
@@ -585,17 +658,17 @@ void screenClips() {
     } else if (input::keyPressed(VK_ESCAPE) || input::padPressed(B) || hit("Cancel")) {
       renaming = false;
     }
-    list(names, &info, bx, by, bw, 10);
+    list(names, &info, bx, by, bw, 10, nullptr, false, &pics);
     return;
   }
-  list(names, &info, bx, by, bw, 10, nullptr, true);
+  list(names, &info, bx, by, bw, 10, nullptr, true, &pics);
   const Clip &c = g_clipList[size_t(g_focus)];
   char b[256];
   snprintf(b, sizeof(b), "Recorded %s\nLength %s\n%u entities recorded, %u samples at %.0f per second.",
            fmtDate(c.header.createdUnix).c_str(), fmtTime(c.duration()).c_str(), c.header.entityCount,
            c.header.frameCount, c.header.sampleRate);
-  infoPanel(px, by, W() - px - 96.f, 300.f, c.name.c_str(), b);
-  messageLine(px, by + 320.f);
+  preview(at, c.path, c.name.c_str(), b);
+  messageLine(bx, H() - 140.f);
   hintsBar({{"Delete", g(Act::Delete)}, {"Rename", g(Act::Rename)}, {"Back", g("Esc", "B")}});
   if (binds::pressed(Act::Delete) || hit("Delete")) {
     std::string path = c.path, name = c.name;
@@ -612,7 +685,12 @@ void screenClips() {
 }
 
 void screenConfirm() {
-  backdrop();
+  if (g_confirmReturn == Screen::Project && session::isOpen()) { // over the shot, held still
+    session::setInput(false);
+    session::show(g_t, false, true);
+  } else {
+    backdrop();
+  }
   // The game's modal: everything above dimmed, the question in an ink band along the bottom.
   const float a = easeSnap(fadeIn(g_screenAt)), y = 790.f, x = 96.f, w = W() - 192.f;
   rect(0, 0, W(), y, withAlpha(0x000000FFu, 0.5f * a));
@@ -1784,6 +1862,7 @@ void drawTimeline() {
 }
 
 void doExport() {
+  thumbs::drop(); // the export grabs frames of its own
   std::string path;
   // The project stays staged: the export opens its clips instantly.
   if (!exporter::chooseDestination(g_project, g_export, path)) { // cancelled: everything is as it was
@@ -1897,6 +1976,24 @@ void drawPanel(const std::vector<Row> &rows) {
     float th = float(visible) * rowH;
     rect(px + pw - 6.f, py + 116.f + th * float(scroll) / float(n), 4.f, th * float(visible) / float(n), withAlpha(col::Text, 0.3f), 2.f);
   }
+}
+
+// The shot on screen as the project is left, for the menus. A few frames at most.
+void takeProjectPicture() {
+  thumbs::drop();
+  if (!thumbs::ask(g_project.path)) return;
+  sound::stop();
+  session::setInput(false);
+  for (int i = 0; i < 30 && thumbs::busy(); ++i) {
+    camdrive::endTick();
+    scriptWait(0);
+    game::beginTick();
+    input::beginFrame();
+    nat::hideHudThisFrame(paths::iniInt("PhotoModeFlag", 1) == 1);
+    session::show(g_t, false, true);
+    thumbs::tick();
+  }
+  thumbs::drop();
 }
 
 void screenProject() {
@@ -2196,6 +2293,18 @@ void screenProject() {
   }
   g_lastPose = pose;
   session::setHidePlayer(g_hidePlayer);
+  // A clip recorded before clips had pictures gets one here, once it has stood
+  // still for a second (or been played for one).
+  static std::string s_openClip;
+  static double s_openAt = 0;
+  if (s_openClip != pc->path) {
+    s_openClip = pc->path;
+    s_openAt = game::now();
+  }
+  if (game::now() - s_openAt > 1.0 && !g_editCam && !thumbs::stamp(pc->path)) {
+    s_openAt = game::now() + 5.0; // not again at once if it fails
+    thumbs::ask(pc->path);
+  }
   static float shakeOn = -1.f;
   if (fabsf(s.shake - shakeOn) > 0.005f) { // SHAKE_CAM restarts the shake: only on change
     nat::camShake(session::camHandle(), 0, s.shake > 0.01f ? s.shake * 0.6f : 0.f);
@@ -2239,10 +2348,14 @@ void screenProject() {
     if (back()) setEditCamera(false); // first out of the camera, then out of the project
   } else if (back()) {
     g_playing = false;
-    keepView();
-    g_project.save();
-    session::close();
-    go(Screen::Main);
+    sound::stop();
+    confirm("Exit \"" + g_project.name + "\" and go back to the main menu? Your changes will be saved.", [] {
+      keepView();
+      g_project.save();
+      takeProjectPicture();
+      session::close();
+      go(Screen::Main);
+    });
   }
 }
 
@@ -2321,6 +2434,7 @@ void close() {
 
 void tick() {
   if (!g_open) return;
+  thumbs::tick();
   static const bool s_mute = paths::iniInt("MuteGameInEditor", 1) == 1;
   if (s_mute) sound::muteGame(true);
   // Music in the menus; not over a project, where the clip is heard.

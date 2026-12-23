@@ -377,6 +377,10 @@ void request() {
   g_ok = false;
   g_state = 1;
 }
+void cancel() {
+  int wanted = 1;
+  g_state.compare_exchange_strong(wanted, 0);
+}
 bool done() { return g_state.load() == 2; }
 bool ok() { return g_ok.load(); }
 const std::vector<uint8_t> &pixels() { return g_pixels; }

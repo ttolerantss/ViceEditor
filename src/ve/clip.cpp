@@ -1,6 +1,7 @@
 // ViceEditor - recorded clips (see clip.h).
 #include "clip.h"
 #include "sound.h"
+#include "thumbs.h"
 #include "paths.h"
 
 #include <windows.h>
@@ -369,6 +370,11 @@ bool deleteClip(const std::string &path) {
     from += wav;
     from.push_back('\0');
   }
+  const std::string jpg = thumbs::fileFor(path); // and its picture
+  if (GetFileAttributesA(jpg.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    from += jpg;
+    from.push_back('\0');
+  }
   SHFILEOPSTRUCTA op{};
   op.wFunc = FO_DELETE;
   op.pFrom = from.c_str();
@@ -382,6 +388,7 @@ bool renameClip(const std::string &path, const std::string &newName) {
   std::string to = dir + "\\" + paths::safeFileName(newName) + ".veclip";
   if (!MoveFileExA(path.c_str(), to.c_str(), 0)) return false;
   MoveFileExA(sound::fileFor(path).c_str(), sound::fileFor(to).c_str(), 0); // its sound, when it has any
+  MoveFileExA(thumbs::fileFor(path).c_str(), thumbs::fileFor(to).c_str(), 0); // and its picture
   return true;
 }
 

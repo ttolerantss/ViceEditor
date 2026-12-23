@@ -4,6 +4,7 @@
 // "clip", "key" and "light" lines and closed by the next one. Unknown keys are
 // skipped, so newer files still open in older builds.
 #include "project.h"
+#include "thumbs.h"
 #include "paths.h"
 
 #include <windows.h>
@@ -264,6 +265,11 @@ std::vector<Project> listProjects() {
 bool deleteProject(const std::string &path) {
   std::string from = path;
   from.push_back('\0');
+  const std::string jpg = thumbs::fileFor(path); // its picture goes with it
+  if (GetFileAttributesA(jpg.c_str()) != INVALID_FILE_ATTRIBUTES) {
+    from += jpg;
+    from.push_back('\0');
+  }
   SHFILEOPSTRUCTA op{};
   op.wFunc = FO_DELETE;
   op.pFrom = from.c_str();

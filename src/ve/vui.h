@@ -72,6 +72,10 @@ void rect(float x, float y, float w, float h, uint32_t c, float rounding = 0);
 void gradient(float x, float y, float w, float h, uint32_t c0, uint32_t c1, bool vertical);
 void outline(float x, float y, float w, float h, uint32_t c, float thick = 1.5f, float rounding = 0);
 void line(float x1, float y1, float x2, float y2, uint32_t c, float thick = 1.5f);
+// A picture file, scaled to fill the box. stamp changes when the file does. It
+// is read on the drawing thread and shows a moment later.
+void image(const std::string &file, uint32_t stamp, float x, float y, float w, float h, float opacity = 1.0f);
+void playIcon(float cx, float cy, float h, float opacity); // the background's, centred here
 void pushClip(float x, float y, float w, float h);
 void popClip();
 // y is the top of the line box; px is the font size in virtual pixels.

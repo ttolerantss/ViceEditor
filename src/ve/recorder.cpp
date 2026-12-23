@@ -1,6 +1,7 @@
 // ViceEditor - recording gameplay into clips (see recorder.h).
 #include "recorder.h"
 #include "binds.h"
+#include "capture.h"
 #include "clip.h"
 #include "gameui.h"
 #include "input.h"
@@ -8,6 +9,7 @@
 #include "paths.h"
 #include "posehook.h"
 #include "sound.h"
+#include "thumbs.h"
 #include "wheels.h"
 
 #include <windows.h>
@@ -34,6 +36,7 @@ bool g_recording = false;
 ClipWriter g_writer;
 std::string g_path, g_lastSaved;
 float g_time = 0, g_nextSample = 0;
+bool g_pictured = false; // the clip's picture was asked for
 double g_padHeldSince = -1;
 bool g_padLatched = false;
 
@@ -546,6 +549,8 @@ void start() {
     showNotification("ViceEditor: couldn't create the clip file");
     return;
   }
+  if (thumbs::enabled()) capture::install(); // now, not half a second in: the first time takes a moment
+  g_pictured = false;
   g_recording = true;
   g_time = 0;
   g_nextSample = 0;
@@ -581,6 +586,7 @@ void stop() {
   if (!ok || frames < 2) {
     sound::dropRecording();
     DeleteFileA(g_path.c_str());
+    if (g_pictured) DeleteFileA(thumbs::fileFor(g_path).c_str());
     showNotification(ok ? "ViceEditor: clip too short, not saved" : "ViceEditor: clip could not be written");
     return;
   }
@@ -599,6 +605,7 @@ void stop() {
 }
 
 void tick() {
+  thumbs::tick();
   if (togglePressed()) {
     if (g_recording) stop();
     else start();
@@ -618,6 +625,10 @@ void tick() {
     if (g_nextSample < g_time) g_nextSample = g_time + 1.0f / g_rate; // fell behind: don't burst
   } else {
     pollShots();
+  }
+  if (!g_pictured && g_time >= 0.5f) {
+    g_pictured = true;
+    thumbs::ask(g_path);
   }
   gameui::promptUpdate(true);
   gameui::recordingBadge(g_time); // the drawn fallback / running time next to the prompt
