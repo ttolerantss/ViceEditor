@@ -40,18 +40,20 @@ enum Pad : unsigned short {
   LS = 0x0040, RS = 0x0080, LB = 0x0100, RB = 0x0200, A = 0x1000, B = 0x2000, X = 0x4000, Y = 0x8000
 };
 
-// Pressed now, or held long enough to repeat.
+// Pressed now, or held long enough to repeat. Up and down go at the game's own
+// pace: the first repeat half a second in, then one every 150 ms.
 struct Repeat {
+  double first = 0.35, every = 0.055;
   double since = -1, next = 0;
   bool step(bool down) {
     double now = game::now();
     if (!down) { since = -1; return false; }
-    if (since < 0) { since = now; next = now + 0.35; return true; }
-    if (now >= next) { next = now + 0.055; return true; }
+    if (since < 0) { since = now; next = now + first; return true; }
+    if (now >= next) { next = now + every; return true; }
     return false;
   }
 };
-Repeat g_rUp, g_rDown, g_rLeft, g_rRight, g_rScrubL, g_rScrubR;
+Repeat g_rUp{0.5, 0.15}, g_rDown{0.5, 0.15}, g_rLeft{0.35, 0.075}, g_rRight{0.35, 0.075}, g_rScrubL, g_rScrubR;
 
 bool up() { return g_rUp.step(input::keyDown(VK_UP) || input::padDown(DUp)); }
 bool down() { return g_rDown.step(input::keyDown(VK_DOWN) || input::padDown(DDown)); }
@@ -201,6 +203,7 @@ void parkWorld() {
 }
 
 // ---- Shared drawing -----------------------------------------------------------
+float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 float fadeIn(float since, float dur = 0.2f) { return fminf(1.f, (vui::time() - since) / dur); }
 
 // Words into at most maxLines lines of width w; the last line ends in an ellipsis if it runs over.
@@ -250,7 +253,7 @@ void hintsBar(const std::vector<std::pair<std::string, std::string>> &hints, boo
     for (const auto &h : hints) {
       std::string up;
       for (char c : h.first) up.push_back(char(toupper(uint8_t(c))));
-      w += glyphWidth(h.second, 18.f) + 10.f + measure(up, Font::Condensed, 20.f) + 28.f;
+      w += glyphWidth(h.second, 18.f) + 10.f + measure(up, Font::Heavy, 20.f) + 28.f;
     }
     rect(x - w - 16.f, y - 7.f, w + 32.f, 40.f, withAlpha(col::Ink, 0.8f), 4.f);
   }
@@ -277,10 +280,21 @@ void header(const char *title, const char *sub) {
   wordmark(96.f, 95.f);
   text(title, 96.f, 100.f, Font::Heavy, 64.f, col::Text);
   if (sub && *sub) text(sub, 96.f, 176.f, Font::Regular, 24.f, col::TextMed);
+  themeDivider(96.f, 220.f, W() - 192.f);
 }
 
 void messageLine(float x, float y) {
   if (!g_message.empty() && game::now() < g_messageUntil) text(g_message, x, y, Font::Regular, 22.f, col::Warning);
+}
+
+constexpr float kListRow = 68.f; // from one row to the next
+
+// Scrolls so the focused row shows. Moving with the keys keeps two more rows in
+// view beyond it, as the game's lists do.
+void followFocus(int &scroll, int focus, int n, int visible, int moved) {
+  const int lo = moved < 0 ? std::max(focus - 2, 0) : focus, hi = moved > 0 ? std::min(focus + 2, n - 1) : focus;
+  if (lo < scroll) scroll = lo;
+  if (hi >= scroll + visible) scroll = hi - visible + 1;
 }
 
 // A vertical list in the pause-menu blade. Returns the clicked index or -1.
@@ -288,11 +302,12 @@ void messageLine(float x, float y) {
 // other prompts act on the picked row, so passing over it must not pick it).
 int list(const std::vector<std::string> &items, const std::vector<std::string> *right, float x, float y, float w,
          int visible, const std::vector<bool> *checks = nullptr, bool twoClicks = false) {
-  const float rowH = 52.f;
+  const float rowH = kListRow - 4.f; // the game's 64 px rows, close together on plates as in the Rockstar Editor
   int n = int(items.size());
   if (n == 0) return -1;
-  if (up()) g_focus = (g_focus + n - 1) % n;
-  if (down()) g_focus = (g_focus + 1) % n;
+  int moved = 0;
+  if (up()) { g_focus = (g_focus + n - 1) % n; moved = -1; }
+  if (down()) { g_focus = (g_focus + 1) % n; moved = 1; }
   g_focus = std::min(std::max(g_focus, 0), n - 1);
   int clicked = -1;
   if (over(x, y, w + 20.f, float(visible) * (rowH + 4.f))) {
@@ -306,22 +321,25 @@ int list(const std::vector<std::string> &items, const std::vector<std::string> *
       if (g_ptr.pressed || (g_ptr.moved && !twoClicks)) g_focus = i;
     }
   }
-  if (g_focus < g_scroll) g_scroll = g_focus;
-  if (g_focus >= g_scroll + visible) g_scroll = g_focus - visible + 1;
-  float a = fadeIn(g_screenAt);
+  followFocus(g_scroll, g_focus, n, visible, moved);
   for (int i = g_scroll; i < n && i < g_scroll + visible; ++i) {
     float ry = y + float(i - g_scroll) * (rowH + 4.f);
-    uint32_t tc = row(x, ry, w, rowH, i == g_focus, true, a);
-    float tx = x + 24.f;
+    // Rows come in one after another, 33 ms apart, from 10 px to the left.
+    const float a = clampf((vui::time() - g_screenAt - float(i - g_scroll) * 0.033f) / 0.1f, 0.f, 1.f);
+    const float rx = x - 10.f * (1.f - easeSnap(a));
+    plate(rx, ry, w, rowH, a);
+    const uint32_t full = row(rx, ry, w, rowH, i == g_focus, true, a);
+    const uint32_t tc = withAlpha(i == g_focus ? full : col::TextHigh, a);
+    float tx = rx + 16.f;
     if (checks) {
       bool on = (*checks)[size_t(i)];
-      outline(tx, ry + 16.f, 20.f, 20.f, tc, 1.5f, 3.f);
-      if (on) rect(tx + 4.f, ry + 20.f, 12.f, 12.f, i == g_focus ? col::TextDark : col::Accent, 2.f);
-      tx += 36.f;
+      outline(tx, ry + 20.f, 24.f, 24.f, withAlpha(tc, (i == g_focus ? 0.8f : 0.4f) * a), 1.5f, 3.f);
+      if (on) rect(tx + 5.f, ry + 25.f, 14.f, 14.f, withAlpha(i == g_focus ? col::TextDark : col::Accent, a), 2.f);
+      tx += 40.f;
     }
-    text(fit(items[size_t(i)], Font::Bold, 26.f, w - 220.f), tx, ry + 11.f, Font::Bold, 26.f, tc);
+    text(fit(items[size_t(i)], Font::Regular, 26.f, w - 240.f), tx, ry + 16.f, Font::Regular, 26.f, tc);
     if (right && i < int(right->size()))
-      text((*right)[size_t(i)], x + w - 24.f, ry + 13.f, Font::Regular, 22.f, i == g_focus ? tc : col::TextMed, Right);
+      text((*right)[size_t(i)], rx + w - 16.f, ry + 18.f, Font::Regular, 24.f, i == g_focus ? tc : withAlpha(col::TextMed, a), Right);
   }
   if (n > visible) { // scroll bar nub (CONTROL_SCROLLBAR_NUB: white 20%, radius 8)
     float th = float(visible) * (rowH + 4.f);
@@ -332,9 +350,9 @@ int list(const std::vector<std::string> &items, const std::vector<std::string> *
 }
 
 void infoPanel(float x, float y, float w, float h, const char *title, const std::string &body) {
-  panel(x, y, w, h);
-  text(title, x + 32.f, y + 28.f, Font::Condensed, 30.f, col::Text);
-  divider(x + 32.f, y + 76.f, w - 64.f);
+  plate(x, y, w, h);
+  text(fit(title, Font::Condensed, 36.f, w - 64.f), x + 32.f, y + 24.f, Font::Condensed, 36.f, col::Text);
+  themeDivider(x + 32.f, y + 76.f, w - 64.f);
   // Word-wrap the body.
   float lineY = y + 96.f, maxW = w - 64.f;
   std::string lineS, word;
@@ -443,7 +461,7 @@ void screenNewName() {
   header("Create New Project", "Name your project.");
   typeInto(g_nameBuf, 40);
   float x = 96.f, y = 240.f, w = 720.f;
-  panel(x, y, w, 96.f);
+  plate(x, y, w, 96.f);
   bool caret = fmodf(vui::time(), 1.f) < 0.55f;
   text(g_nameBuf + (caret ? "|" : " "), x + 32.f, y + 28.f, Font::Bold, 32.f, col::Text);
   divider(x + 32.f, y + 76.f, w - 64.f);
@@ -468,7 +486,7 @@ void screenNewClips() {
     info.push_back(fmtTime(c.duration()));
   }
   float bx = 96.f, by = 240.f, bw = 760.f;
-  int pick = list(names, &info, bx, by, bw, 11, &g_picked);
+  int pick = list(names, &info, bx, by, bw, 10, &g_picked);
   if (pick >= 0) g_picked[size_t(pick)] = !g_picked[size_t(pick)];
   int count = int(std::count(g_picked.begin(), g_picked.end(), true));
   float px = bx + bw + 48.f;
@@ -476,7 +494,7 @@ void screenNewClips() {
     const Clip &c = g_clipList[size_t(g_focus)];
     char b[256];
     snprintf(b, sizeof(b), "Recorded %s\nLength %s\n%u entities, %u samples\n\n%d clip%s selected. Clips play in the "
-                           "order you pick them; you can reorder them later.",
+                           "order listed here; you can reorder them later.",
              fmtDate(c.header.createdUnix).c_str(), fmtTime(c.duration()).c_str(), c.header.entityCount,
              c.header.frameCount, count, count == 1 ? "" : "s");
     infoPanel(px, by, W() - px - 96.f, 420.f, c.name.c_str(), b);
@@ -517,7 +535,7 @@ void screenLoad() {
     if (back()) go(Screen::Main);
     return;
   }
-  int pick = list(names, &dates, bx, by, bw, 11, nullptr, true);
+  int pick = list(names, &dates, bx, by, bw, 10, nullptr, true);
   messageLine(bx, H() - 140.f);
   hintsBar({{"Delete", g(Act::Delete)}, {"Load", g("Enter", "A")}, {"Back", g("Esc", "B")}});
   if (pick >= 0) {
@@ -557,7 +575,7 @@ void screenClips() {
   float px = bx + bw + 48.f;
   if (renaming) {
     typeInto(newName, 40);
-    panel(px, by, W() - px - 96.f, 96.f);
+    plate(px, by, W() - px - 96.f, 96.f);
     text(newName + (fmodf(vui::time(), 1.f) < 0.55f ? "|" : " "), px + 32.f, by + 28.f, Font::Bold, 32.f, col::Text);
     hintsBar({{"Rename", g("Enter", "A")}, {"Cancel", g("Esc", "B")}});
     if (accept()) {
@@ -567,10 +585,10 @@ void screenClips() {
     } else if (input::keyPressed(VK_ESCAPE) || input::padPressed(B) || hit("Cancel")) {
       renaming = false;
     }
-    list(names, &info, bx, by, bw, 11);
+    list(names, &info, bx, by, bw, 10);
     return;
   }
-  list(names, &info, bx, by, bw, 11, nullptr, true);
+  list(names, &info, bx, by, bw, 10, nullptr, true);
   const Clip &c = g_clipList[size_t(g_focus)];
   char b[256];
   snprintf(b, sizeof(b), "Recorded %s\nLength %s\n%u entities recorded, %u samples at %.0f per second.",
@@ -595,11 +613,14 @@ void screenClips() {
 
 void screenConfirm() {
   backdrop();
-  float w = 900.f, h = 220.f, x = (W() - w) * 0.5f, y = (H() - h) * 0.5f;
-  panel(x, y, w, h);
-  text("Are you sure?", x + 40.f, y + 32.f, Font::Condensed, 32.f, col::Text);
-  divider(x + 40.f, y + 82.f, w - 80.f);
-  text(fit(g_confirmText, Font::Regular, 24.f, w - 80.f), x + 40.f, y + 104.f, Font::Regular, 24.f, col::TextHigh);
+  // The game's modal: everything above dimmed, the question in an ink band along the bottom.
+  const float a = easeSnap(fadeIn(g_screenAt)), y = 790.f, x = 96.f, w = W() - 192.f;
+  rect(0, 0, W(), y, withAlpha(0x000000FFu, 0.5f * a));
+  rect(0, y, W(), H() - y, col::Ink);
+  rect(0, y, W(), 1.5f, withAlpha(col::Text, 0.20f));
+  text("Are you sure?", x, y + 40.f, Font::Condensed, 56.f, withAlpha(col::Text, a));
+  themeDivider(x, y + 122.f, 645.f);
+  text(fit(g_confirmText, Font::Regular, 26.f, w), x, y + 142.f, Font::Regular, 26.f, withAlpha(col::TextHigh, a));
   hintsBar({{"Yes", g("Enter", "A")}, {"No", g("Esc", "B")}});
   if (accept()) {
     auto f = g_confirmYes;
@@ -891,7 +912,6 @@ std::string num(float v, const char *fmt) {
   snprintf(b, sizeof(b), fmt, v);
   return b;
 }
-float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // Trimming. The recording itself is never cut, so either end can be moved back out.
 const float kMinClip = 0.1f;
@@ -1605,6 +1625,7 @@ std::vector<Row> rowsFor(int tab) {
 }
 
 const char *kTabs[] = {"CAMERA", "EFFECTS", "LIGHTING", "CLIP", "EXPORT"};
+const char *kTitles[] = {"Camera", "Effects", "Lighting", "Clip", "Export"};
 
 void drawGuides(const Settings &s) {
   // Aspect bars and grid, as Photo Studio shows them.
@@ -1809,6 +1830,75 @@ void doExport() {
   g_screen = Screen::Project;
 }
 
+void drawPanel(const std::vector<Row> &rows) {
+  const int n = int(rows.size());
+  // Photo Studio panel, top left (image 2).
+  const float px = kPx, py = kPy, pw = kPw, rowH = kRowH;
+  const int visible = visibleRows();
+  int &scroll = g_rowScroll;
+  scroll = std::min(std::max(scroll, 0), std::max(0, n - visible));
+  if (g_row < scroll) scroll = g_row;
+  if (g_row >= scroll + visible) scroll = g_row - visible + 1;
+  int shown = std::min(n, visible);
+  // The focused row's description sits inside the panel, under the rows (up to two lines).
+  const float descPx = 20.f, descLine = 26.f;
+  std::vector<std::string> desc = n ? wrapLines(rows[size_t(g_row)].desc, descPx, pw - 48.f, 2) : std::vector<std::string>{};
+  float rowsBottom = 120.f + float(shown) * rowH;
+  float ph = rowsBottom + (desc.empty() ? 16.f : 20.f + float(desc.size()) * descLine + 14.f);
+  panel(px, py, pw, ph);
+  // Tabs: L1 [..] R1, the strip squeezed to fit between the two glyphs.
+  float tx = px + 20.f;
+  tx += glyph(tx, py + 18.f, g("Q", "LB"), 16.f) + 14.f;
+  float rbW = glyphWidth(g("E", "RB"), 16.f), rbX = px + pw - 20.f - rbW;
+  static const bool s_lightsTab = paths::iniInt("EditorLights", 0) == 1;
+  static const char *kTabsNoLights[] = {"CAMERA", "EFFECTS", "CLIP", "EXPORT"};
+  if (s_lightsTab) tabStrip(tx, py + 18.f, kTabs, 5, g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
+  else tabStrip(tx, py + 18.f, kTabsNoLights, 4, g_tab > 2 ? g_tab - 1 : g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
+  glyph(rbX, py + 18.f, g("E", "RB"), 16.f);
+  text(kTitles[g_tab], px + 24.f, py + 62.f, Font::Condensed, 34.f, col::Text);
+  if (Keyframe *k = keyHere()) {
+    (void)k;
+    text("KEYFRAME", px + pw - 24.f, py + 74.f, Font::Condensed, 18.f, col::Accent, Right);
+  }
+  themeDivider(px + 24.f, py + 108.f, pw - 48.f);
+  for (int i = scroll; i < n && i < scroll + visible; ++i) {
+    const Row &r = rows[size_t(i)];
+    float ry = py + 116.f + float(i - scroll) * rowH;
+    bool f = i == g_row;
+    uint32_t tc = row(px + 8.f, ry, pw - 16.f, rowH - 4.f, f);
+    // Everything stays inside the row: the label gets at most 60% of it, the
+    // value what's left (shortened with an ellipsis), so nothing runs out of the panel.
+    float inner = pw - 48.f;
+    std::string label = fit(r.label, Font::Regular, 22.f, (r.slider || r.value) ? inner * 0.6f : inner);
+    float labelW = measure(label, Font::Regular, 22.f);
+    text(label, px + 24.f, ry + 6.f, Font::Regular, 22.f, tc);
+    if (r.slider) {
+      float sw = kSliderW;
+      slider(px + pw - 24.f - sw, ry + rowH * 0.5f - 2.f, sw, r.slider(), f);
+      float room = inner - sw - 12.f - labelW - 16.f;
+      if (r.value && room > 20.f)
+        text(fit(r.value(), Font::Regular, 20.f, room), px + pw - 36.f - sw, ry + 7.f, Font::Regular, 20.f,
+             f ? tc : col::TextMed, Right);
+    } else if (r.value) {
+      std::string v = r.value();
+      const char *lt = f && r.adjust ? "\xE2\x80\xB9  " : "", *gt = f && r.adjust ? "  \xE2\x80\xBA" : "";
+      float room = inner - labelW - 16.f - measure(std::string(lt) + gt, Font::Regular, 20.f);
+      v = std::string(lt) + fit(v, Font::Regular, 20.f, room > 20.f ? room : 20.f) + gt; // < value >
+      text(v, px + pw - 24.f, ry + 7.f, Font::Regular, 20.f, f ? tc : col::TextMed, Right);
+    }
+  }
+  // Description ("The movement speed of the camera."), inside the panel.
+  if (!desc.empty()) {
+    divider(px + 20.f, py + rowsBottom + 8.f, pw - 40.f);
+    for (size_t i = 0; i < desc.size(); ++i)
+      text(desc[i], px + 24.f, py + rowsBottom + 18.f + float(i) * descLine, Font::Regular, descPx, col::TextMed);
+  }
+  if (n > visible) { // more rows than fit
+    float th = float(visible) * rowH;
+    rect(px + pw - 6.f, py + 116.f + th * float(scroll) / float(n), 4.f, th * float(visible) / float(n), withAlpha(col::Text, 0.3f), 2.f);
+  }
+}
+
 void screenProject() {
   ProjectClip *pc = session::pclip();
   if (!pc) { go(Screen::Main); return; }
@@ -1852,9 +1942,11 @@ void screenProject() {
   // Rows.
   int n = int(rows.size());
   if (n) {
-    if (up()) g_row = (g_row + n - 1) % n;
-    if (down()) g_row = (g_row + 1) % n;
+    int moved = 0;
+    if (up()) { g_row = (g_row + n - 1) % n; moved = -1; }
+    if (down()) { g_row = (g_row + 1) % n; moved = 1; }
     g_row = std::min(std::max(g_row, 0), n - 1);
+    if (moved) followFocus(g_rowScroll, g_row, n, visibleRows(), moved);
     int step = (left() ? -1 : 0) + (right() ? 1 : 0);
     bool act = accept();
     const int fits = visibleRows();
@@ -2117,71 +2209,8 @@ void screenProject() {
     if (vui::time() - g_hideUiAt < 2.f) hintsBar({{"Show UI", g(Act::HideUI)}}, true);
     return;
   }
-  // Photo Studio panel, top left (image 2).
-  const float px = kPx, py = kPy, pw = kPw, rowH = kRowH;
-  const int visible = visibleRows();
-  int &scroll = g_rowScroll;
-  scroll = std::min(std::max(scroll, 0), std::max(0, n - visible));
-  if (g_row < scroll) scroll = g_row;
-  if (g_row >= scroll + visible) scroll = g_row - visible + 1;
-  int shown = std::min(n, visible);
-  // The focused row's description sits inside the panel, under the rows (up to two lines).
-  const float descPx = 20.f, descLine = 26.f;
-  std::vector<std::string> desc = n ? wrapLines(rows[size_t(g_row)].desc, descPx, pw - 48.f, 2) : std::vector<std::string>{};
-  float rowsBottom = 120.f + float(shown) * rowH;
-  float ph = rowsBottom + (desc.empty() ? 16.f : 20.f + float(desc.size()) * descLine + 14.f);
-  panel(px, py, pw, ph);
-  // Tabs: L1 [..] R1, the strip squeezed to fit between the two glyphs.
-  float tx = px + 20.f;
-  tx += glyph(tx, py + 18.f, g("Q", "LB"), 16.f) + 14.f;
-  float rbW = glyphWidth(g("E", "RB"), 16.f), rbX = px + pw - 20.f - rbW;
-  static const bool s_lightsTab = paths::iniInt("EditorLights", 0) == 1;
-  static const char *kTabsNoLights[] = {"CAMERA", "EFFECTS", "CLIP", "EXPORT"};
-  if (s_lightsTab) tabStrip(tx, py + 18.f, kTabs, 5, g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
-  else tabStrip(tx, py + 18.f, kTabsNoLights, 4, g_tab > 2 ? g_tab - 1 : g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
-  glyph(rbX, py + 18.f, g("E", "RB"), 16.f);
-  text(kTabs[g_tab], px + 24.f, py + 68.f, Font::Heavy, 28.f, col::Text);
-  if (Keyframe *k = keyHere()) {
-    (void)k;
-    text("KEYFRAME", px + pw - 24.f, py + 74.f, Font::Condensed, 18.f, col::Accent, Right);
-  }
-  divider(px + 20.f, py + 108.f, pw - 40.f);
-  for (int i = scroll; i < n && i < scroll + visible; ++i) {
-    const Row &r = rows[size_t(i)];
-    float ry = py + 116.f + float(i - scroll) * rowH;
-    bool f = i == g_row;
-    uint32_t tc = row(px + 8.f, ry, pw - 16.f, rowH - 4.f, f);
-    // Everything stays inside the row: the label gets at most 60% of it, the
-    // value what's left (shortened with an ellipsis), so nothing runs out of the panel.
-    float inner = pw - 48.f;
-    std::string label = fit(r.label, Font::Regular, 22.f, (r.slider || r.value) ? inner * 0.6f : inner);
-    float labelW = measure(label, Font::Regular, 22.f);
-    text(label, px + 24.f, ry + 6.f, Font::Regular, 22.f, tc);
-    if (r.slider) {
-      float sw = kSliderW;
-      slider(px + pw - 24.f - sw, ry + rowH * 0.5f - 2.f, sw, r.slider(), f);
-      float room = inner - sw - 12.f - labelW - 16.f;
-      if (r.value && room > 20.f)
-        text(fit(r.value(), Font::Regular, 20.f, room), px + pw - 36.f - sw, ry + 7.f, Font::Regular, 20.f,
-             f ? tc : col::TextMed, Right);
-    } else if (r.value) {
-      std::string v = r.value();
-      const char *lt = f && r.adjust ? "\xE2\x80\xB9  " : "", *gt = f && r.adjust ? "  \xE2\x80\xBA" : "";
-      float room = inner - labelW - 16.f - measure(std::string(lt) + gt, Font::Regular, 20.f);
-      v = std::string(lt) + fit(v, Font::Regular, 20.f, room > 20.f ? room : 20.f) + gt; // < value >
-      text(v, px + pw - 24.f, ry + 7.f, Font::Regular, 20.f, f ? tc : col::TextMed, Right);
-    }
-  }
-  // Description ("The movement speed of the camera."), inside the panel.
-  if (!desc.empty()) {
-    divider(px + 20.f, py + rowsBottom + 8.f, pw - 40.f);
-    for (size_t i = 0; i < desc.size(); ++i)
-      text(desc[i], px + 24.f, py + rowsBottom + 18.f + float(i) * descLine, Font::Regular, descPx, col::TextMed);
-  }
-  if (n > visible) { // more rows than fit
-    float th = float(visible) * rowH;
-    rect(px + pw - 6.f, py + 116.f + th * float(scroll) / float(n), 4.f, th * float(visible) / float(n), withAlpha(col::Text, 0.3f), 2.f);
-  }
+  drawPanel(rows);
+  const float px = kPx, py = kPy, pw = kPw;
   if (!g_message.empty() && game::now() < g_messageUntil) { // beside the panel, on ink so it reads over the scene
     std::string m = fit(g_message, Font::Regular, 22.f, W() - px - pw - 140.f);
     rect(px + pw + 20.f, py, measure(m, Font::Regular, 22.f) + 32.f, 44.f, withAlpha(col::Ink, 0.8f), 4.f);

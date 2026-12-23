@@ -1,12 +1,14 @@
 // ViceEditor - UI kit (see vui.h).
 #include "vui.h"
 #include "gamefonts.h"
+#include "input.h"
 #include "paths.h"
 #include "vise.h"
 
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite_3.h>
+#include <wincodec.h>
 
 #include <algorithm>
 #include <atomic>
@@ -27,7 +29,7 @@ namespace ve::vui {
 namespace {
 
 // ---- Display list ----------------------------------------------------------
-enum class Op : uint8_t { Rect, Gradient, Outline, Line, Text, PushClip, PopClip };
+enum class Op : uint8_t { Rect, Gradient, Outline, Line, Text, PushClip, PopClip, Icon }; // Icon: align is which one
 struct Prim {
   Op op;
   Font font;
@@ -44,6 +46,61 @@ std::vector<Prim> g_build, g_ready;
 float g_aspect = 16.f / 9.f;  // written by the HUD thread
 LARGE_INTEGER g_freq{}, g_t0{};
 vise_handle_t g_hud{};
+
+// ---- The menu background's icons: one texture sheet inside the .asi --------------
+enum IconId : uint8_t { Stop, Next, Rewind, Previous, Pause, Play, Forward };
+struct IconAt { short x, y, w; };
+constexpr IconAt kIcons[] = { // as tools/icon_sheet.py laid them out
+    {4, 4, 176}, {184, 4, 232}, {420, 4, 289}, {4, 184, 232}, {713, 4, 171}, {240, 184, 158}, {402, 184, 290}};
+constexpr float kIconH = 176.f;
+std::vector<uint8_t> g_sheet; // RGBA, straight alpha; read once at the start
+UINT g_sheetW = 0, g_sheetH = 0;
+
+template <class T> void drop(T *&p) {
+  if (p) p->Release();
+  p = nullptr;
+}
+
+void loadSheet() {
+  HMODULE me = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(&loadSheet), &me);
+  HRSRC res = FindResourceW(me, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10)); // RCDATA
+  HGLOBAL mem = res ? LoadResource(me, res) : nullptr;
+  void *png = mem ? LockResource(mem) : nullptr;
+  if (!png) {
+    hostLog("ui: no icon sheet in this build");
+    return;
+  }
+  const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  IWICImagingFactory *wic = nullptr;
+  IWICStream *stream = nullptr;
+  IWICBitmapDecoder *dec = nullptr;
+  IWICBitmapFrameDecode *frame = nullptr;
+  IWICFormatConverter *conv = nullptr;
+  bool ok = SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+            SUCCEEDED(wic->CreateStream(&stream)) &&
+            SUCCEEDED(stream->InitializeFromMemory(static_cast<BYTE *>(png), SizeofResource(me, res))) &&
+            SUCCEEDED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnLoad, &dec)) &&
+            SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+            SUCCEEDED(conv->Initialize(frame, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0,
+                                       WICBitmapPaletteTypeCustom)) &&
+            SUCCEEDED(conv->GetSize(&g_sheetW, &g_sheetH));
+  if (ok) {
+    g_sheet.resize(size_t(g_sheetW) * g_sheetH * 4);
+    ok = SUCCEEDED(conv->CopyPixels(nullptr, g_sheetW * 4, UINT(g_sheet.size()), g_sheet.data()));
+  }
+  if (!ok) {
+    g_sheet.clear();
+    hostLog("ui: the icon sheet couldn't be read");
+  }
+  drop(conv);
+  drop(frame);
+  drop(dec);
+  drop(stream);
+  drop(wic);
+  if (SUCCEEDED(co)) CoUninitialize();
+}
 
 std::wstring wide(const std::string &s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
@@ -383,6 +440,19 @@ void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
     case Op::PopClip:
       if (canvases) d->pop_clip_rect(d->ctx);
       break;
+    case Op::Icon: { // no part of a canvas can be drawn: the whole sheet, clipped to the icon
+      static uint32_t s_sheet = 0;
+      if (!canvases || g_sheet.empty()) break;
+      if (!s_sheet && (s_sheet = d->create_canvas(d->ctx, g_sheetW, g_sheetH)) != 0)
+        d->update_canvas(d->ctx, s_sheet, g_sheet.data(), g_sheet.size(), g_sheetW * 4);
+      if (!s_sheet) break;
+      const IconAt &i = kIcons[p.align];
+      const float k = p.h * s / kIconH;
+      d->push_clip_rect(d->ctx, p.x * s, p.y * s, p.w * s, p.h * s);
+      d->draw_canvas(d->ctx, s_sheet, p.x * s - i.x * k, p.y * s - i.y * k, g_sheetW * k, g_sheetH * k, 1.f, 1.f, 1.f, p.f);
+      d->pop_clip_rect(d->ctx);
+      break;
+    }
     case Op::Text: {
       rgbaF(p.c0, r, g, b, a);
       float devPx = p.h * s;
@@ -452,6 +522,21 @@ D2D1_COLOR_F d2dColour(uint32_t c) {
   return D2D1::ColorF(((c >> 24) & 255) / 255.f, ((c >> 16) & 255) / 255.f, ((c >> 8) & 255) / 255.f, (c & 255) / 255.f);
 }
 
+// The sheet on the target the window paints into (dropped along with it).
+ID2D1Bitmap *g_sheetBmp = nullptr;
+ID2D1Bitmap *sheetOn(ID2D1RenderTarget *rt) {
+  if (g_sheetBmp || g_sheet.empty()) return g_sheetBmp;
+  std::vector<uint8_t> px(g_sheet.size()); // premultiplied BGRA
+  for (size_t i = 0; i < px.size(); i += 4) {
+    const uint8_t *c = &g_sheet[i];
+    for (int k = 0; k < 3; ++k) px[i + k] = uint8_t(c[2 - k] * c[3] / 255);
+    px[i + 3] = c[3];
+  }
+  rt->CreateBitmap(D2D1::SizeU(g_sheetW, g_sheetH), px.data(), g_sheetW * 4,
+                   D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &g_sheetBmp);
+  return g_sheetBmp;
+}
+
 void paintList(ID2D1RenderTarget *rt, const std::vector<Prim> &list, float s) {
   rt->Clear(D2D1::ColorF(0, 0, 0, 0));
   ID2D1SolidColorBrush *brush = nullptr;
@@ -500,6 +585,13 @@ void paintList(ID2D1RenderTarget *rt, const std::vector<Prim> &list, float s) {
       if (clips > 0) {
         rt->PopAxisAlignedClip();
         --clips;
+      }
+      break;
+    case Op::Icon:
+      if (ID2D1Bitmap *b = sheetOn(rt)) {
+        const IconAt &i = kIcons[p.align];
+        D2D1_RECT_F from = D2D1::RectF(i.x, i.y, float(i.x + i.w), i.y + kIconH);
+        rt->DrawBitmap(b, r, p.f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, from);
       }
       break;
     case Op::Text: {
@@ -604,6 +696,7 @@ DWORD WINAPI windowThread(void *) {
     rt->BeginDraw();
     paintList(rt, list, float(h) / 1080.f);
     if (rt->EndDraw() == D2DERR_RECREATE_TARGET) {
+      drop(g_sheetBmp);
       rt->Release();
       rt = nullptr;
       if (FAILED(d2d->CreateDCRenderTarget(&props, &rt))) return 0;
@@ -630,6 +723,7 @@ bool init() {
     std::lock_guard<std::mutex> lock(g_fontLock);
     loadFonts();
   }
+  loadSheet();
   g_useWindow = paths::iniInt("UiBackend", 0) != 1;
   if (g_useWindow.load()) {
     g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -720,19 +814,35 @@ void backdrop(float o) {
   // The game's 80% ink sits on a blurred scene; this window can't blur what's
   // under it, so the menus use solid ink (a faint lift at the bottom keeps the gradient's look).
   rect(0, 0, W(), H(), withAlpha(col::Ink, o));
-  gradient(0, H() * 0.2f, W(), H() * 0.8f, withAlpha(0x000000FFu, 0.f), withAlpha(0x2A2A2AFFu, 0.35f * o), true);
+  gradient(0, H() * 0.2f, W(), H() * 0.8f, withAlpha(0x2A2A2AFFu, 0.f), withAlpha(0x2A2A2AFFu, 0.35f * o), true);
+  // Playback icons scattered over it, barely there, as in the Rockstar Editor's menus.
+  struct Accent { IconId icon; float x, y; }; // top left, on a 1920 wide screen
+  static const Accent kAccents[] = {
+      {Previous, 130, -36}, {Play, 676, -26},     {Pause, 842, 84},    {Previous, 1194, 83}, {Play, 1416, 36},
+      {Play, 1674, 106},    {Play, 8, 109},       {Forward, 1009, 124}, {Rewind, 1417, 178}, {Pause, -5, 204},
+      {Forward, 160, 243},  {Stop, 470, 185},     {Play, -50, 308},    {Next, 157, 390},     {Play, 537, 334},
+      {Play, 925, 225},     {Pause, 1400, 334},   {Stop, 989, 436},    {Play, 1441, 475},    {Forward, 1525, 375},
+      {Stop, 1837, 316},    {Play, 1685, 427},    {Forward, 80, 624},  {Forward, 1721, 618}, {Play, 1647, 762},
+      {Pause, 62, 843},     {Stop, 257, 951},     {Previous, 1100, 910}};
+  constexpr float size = 85.f, faint = 0.13f;
+  if (o <= 0.f) return;
+  for (const Accent &a : kAccents)
+    push({Op::Icon, Font::Regular, uint8_t(a.icon), false, a.x * W() / 1920.f, a.y, size * kIcons[a.icon].w / kIconH, size, 0, 0,
+          faint * o, {}});
 }
 
 uint32_t row(float x, float y, float w, float h, bool focused, bool enabled, float anim) {
   if (focused) {
-    // STATE_FOCUS 100% to 50% of the width, then fading to 30% (angle -85: horizontal here).
+    // STATE_FOCUS 100% to 50% of the width, then fading (angle -85: horizontal here).
+    // The game fades to 30% over a bright blurred scene; on our dark plates the
+    // values at the end couldn't be read, so it stops at 55%.
     float a = anim;
     rect(x, y, w * 0.5f, h, withAlpha(col::Focus, a));
-    gradient(x + w * 0.5f, y, w * 0.5f, h, withAlpha(col::Focus, a), withAlpha(col::Focus, 0.30f * a), false);
+    gradient(x + w * 0.5f, y, w * 0.5f, h, withAlpha(col::Focus, a), withAlpha(col::Focus, 0.55f * a), false);
     outline(x, y, w, h, withAlpha(col::Focus, 0.30f * a), 1.5f);
     return enabled ? col::TextDark : withAlpha(col::TextDark, 0.5f);
   }
-  return enabled ? col::Text : col::TextLow;
+  return enabled ? col::TextHigh : col::TextLow;
 }
 
 void slider(float x, float y, float w, float v, bool focused) {
@@ -745,6 +855,27 @@ void slider(float x, float y, float w, float v, bool focused) {
   rect(x + w * v - k, y - k, k * 2, k * 2, on, k);
 }
 
+void themeDivider(float x, float y, float w) {
+  gradient(x, y, w, 2.f, col::Accent, withAlpha(col::Accent, 0.f), false);
+}
+
+void plate(float x, float y, float w, float h, float o) { rect(x, y, w, h, withAlpha(col::InkX, 0.62f * o)); }
+
+// A CSS cubic-bezier: y at the point of the curve whose x is k.
+static float bezier(float x1, float y1, float x2, float y2, float k) {
+  if (k <= 0.f) return 0.f;
+  if (k >= 1.f) return 1.f;
+  auto at = [](float a, float b, float t) { return ((1 - t) * (1 - t) * 3 * a + (1 - t) * 3 * t * b + t * t) * t; };
+  float lo = 0.f, hi = 1.f;
+  for (int i = 0; i < 16; ++i) {
+    float m = (lo + hi) * 0.5f;
+    (at(x1, x2, m) < k ? lo : hi) = m;
+  }
+  return at(y1, y2, (lo + hi) * 0.5f);
+}
+float easeSnap(float k) { return bezier(.28f, 0.f, 0.f, 1.f, k); }
+float easePop(float k) { return bezier(0.f, .82f, .20f, 1.f, k); }
+
 void divider(float x, float y, float w) {
   rect(x, y, w * 0.54f, 1.f, withAlpha(col::Text, 0.20f));
   gradient(x + w * 0.54f, y, w * 0.46f, 1.f, withAlpha(col::Text, 0.20f), withAlpha(col::Text, 0.f), false);
@@ -752,10 +883,18 @@ void divider(float x, float y, float w) {
 
 void tabStrip(float x, float y, const char *const *labels, int count, int active, float px, float maxW,
               float *edges) {
+  constexpr float grown = 1.25f; // the chosen tab's words
+  static int s_active = -1;
+  static float s_since = -1.f;
+  if (active != s_active) {
+    s_active = active;
+    s_since = time();
+  }
+  const float pop = easePop((time() - s_since) / 0.2f);
   float gap = 28.f;
   if (maxW > 0 && count > 0) {
     float words = 0;
-    for (int i = 0; i < count; ++i) words += measure(labels[i], Font::Condensed, px);
+    for (int i = 0; i < count; ++i) words += measure(labels[i], Font::Condensed, px) * (i == active ? grown : 1.f);
     float spare = maxW - words;
     if (spare < gap * float(count - 1)) gap = std::max(14.f, spare / float(std::max(1, count - 1)));
     float total = words + gap * float(count - 1);
@@ -767,9 +906,10 @@ void tabStrip(float x, float y, const char *const *labels, int count, int active
   float cx = x;
   for (int i = 0; i < count; ++i) {
     bool on = i == active;
-    float w = measure(labels[i], Font::Condensed, px);
-    text(labels[i], cx, y, Font::Condensed, px, on ? col::Accent : col::TextHigh);
-    if (on) rect(cx, y + px * 1.35f, w, 2.f, col::Accent);
+    const float size = on ? px * (1.f + (grown - 1.f) * pop) : px;
+    float w = measure(labels[i], Font::Condensed, on ? px * grown : px);
+    text(labels[i], cx, y - (size - px) * 1.02f, Font::Condensed, size, on ? col::Accent : col::TextHigh); // one baseline
+    if (on) rect(cx, y + px * 1.35f, w, 2.f, withAlpha(col::Accent, pop));
     if (edges) { edges[i * 2] = cx; edges[i * 2 + 1] = cx + w; }
     cx += w + gap;
   }
@@ -778,25 +918,26 @@ void tabStrip(float x, float y, const char *const *labels, int count, int active
 float glyph(float x, float y, const std::string &label, float px, uint32_t c) {
   float tw = measure(label, Font::Condensed, px);
   float w = std::max(tw + 12.f, px * 1.4f), h = px * 1.4f;
-  outline(x, y, w, h, withAlpha(c, 0.9f), 1.5f, 5.f);
-  text(label, x + w * 0.5f, y + (h - px * 1.25f) * 0.5f, Font::Condensed, px, c, Center);
+  const bool disc = input::padInUse() && label.size() == 1 && strchr("ABXY", label[0]);
+  rect(x, y, w, h, c, disc ? h * 0.5f : 5.f);
+  text(label, x + w * 0.5f, y + (h - px * 1.25f) * 0.5f, Font::Condensed, px, withAlpha(col::InkX, float(c & 0xFF) / 255.f), Center);
   return w;
 }
 
 bool drawsInWindow() { return g_useWindow.load(); }
 
 float hint(float right, float y, const std::string &label, const std::string &g, bool enabled) {
-  // Caps label in condensed bold, then the glyph to its right (image 2: "SAVE PHOTO (X)").
+  // Caps label in condensed heavy (BUTTON_PROMPT_TEXT), then the glyph to its right (image 2: "SAVE PHOTO (X)").
   const float px = 20.f;
   uint32_t c = enabled ? col::Text : withAlpha(col::Text, 0.4f);
   std::string up;
   for (char ch : label) up.push_back(char(toupper(uint8_t(ch))));
   float gw = measure(g, Font::Condensed, 18.f);
   gw = std::max(gw + 12.f, 18.f * 1.4f);
-  float tw = measure(up, Font::Condensed, px);
+  float tw = measure(up, Font::Heavy, px);
   float x = right - gw;
   glyph(x, y, g, 18.f, c);
-  text(up, x - 10.f, y + 1.f, Font::Condensed, px, c, Right);
+  text(up, x - 10.f, y + 1.f, Font::Heavy, px, c, Right);
   return gw + 10.f + tw;
 }
 

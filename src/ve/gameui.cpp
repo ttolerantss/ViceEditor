@@ -193,7 +193,7 @@ void recordingBadge(float seconds) {
   const bool pad = input::padInUse();
   std::string key = recorder::keyName(pad);
   const char *label = pad ? "Hold to Stop Recording" : "Stop Recording";
-  float w = measure(pad ? "HOLD TO STOP RECORDING" : "STOP RECORDING", Font::Condensed, 20.f) + measure(key, Font::Condensed, 18.f) + 64.f;
+  float w = measure(pad ? "HOLD TO STOP RECORDING" : "STOP RECORDING", Font::Heavy, 20.f) + measure(key, Font::Condensed, 18.f) + 64.f;
   float px = right - w, py = bottom - 4.f;
   gradient(px, py - 8.f, w, 40.f, withAlpha(col::InkX, 1.0f), withAlpha(col::Ink, 0.7f), true);
   outline(px - 1, py - 9.f, w + 2, 42.f, col::Ink, 1.5f);

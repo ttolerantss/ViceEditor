@@ -1,0 +1,2 @@
+// The menu background's icons (assets\editor_icons.png, made by tools\icon_sheet.py), inside the .asi.
+101 RCDATA "..\\assets\\editor_icons.png"

@@ -25,16 +25,16 @@ namespace ve::vui {
 // ---- Tokens ----
 namespace col {
 constexpr uint32_t Ink = 0x20202CFF;        // COLOR_BACKGROUND_DARK
-constexpr uint32_t InkX = 0x16161FFF;       // BACKGROUND_XDARK (darker step)
+constexpr uint32_t InkX = 0x111111FF;       // BACKGROUND_XDARK
 constexpr uint32_t Text = 0xF9F9F9FF;       // TEXT_LIGHT_EMPHASIS_XHIGH
-constexpr uint32_t TextHigh = 0xF2F2F2FF;
-constexpr uint32_t TextMed = 0xBCC1C9FF;
-constexpr uint32_t TextLow = 0x8B9099FF;
-constexpr uint32_t TextDark = 0x1C1C26FF;   // text on light (focused rows)
+constexpr uint32_t TextHigh = 0xE6E6E6FF;   // TEXT_LIGHT_EMPHASIS_HIGH: menu rows, body
+constexpr uint32_t TextMed = 0xC4C4C4FF;    // _MEDIUM
+constexpr uint32_t TextLow = 0xABABABFF;    // _LOW
+constexpr uint32_t TextDark = 0x20202CFF;   // TEXT_DARK_EMPHASIS_HIGH: on light (focused rows)
 constexpr uint32_t Accent = 0xFD8AB4FF;     // THEME_ACCENT_PRIMARY
-constexpr uint32_t Focus = 0xFFFFFFFF;      // STATE_FOCUS
-constexpr uint32_t Warning = 0xFFE35BFF;
-constexpr uint32_t Negative = 0xFF3333FF;
+constexpr uint32_t Focus = 0xF9F9F9FF;      // STATE_FOCUS
+constexpr uint32_t Warning = 0xFFD464FF;    // YELLOW
+constexpr uint32_t Negative = 0xD8303AFF;   // RED
 constexpr uint32_t Rec = 0xE5484DFF;        // the recording dot
 } // namespace col
 
@@ -83,15 +83,22 @@ std::string fit(const std::string &s, Font f, float px, float maxW);
 // ---- Components (docs/ui-design-system/components.md) ----
 // Panel: ink gradient 70%->100%, 3 px outline at 30%.
 void panel(float x, float y, float w, float h, float opacity = 1.0f);
-// The pause-menu backdrop: ink, -79 deg gradient 100%@0.2 -> 80%.
+// The pause-menu backdrop: ink, -79 deg gradient 100%@0.2 -> 80%, with faint playback icons.
 void backdrop(float opacity = 1.0f);
-// A list row: transparent at rest; focused = white gradient to 30% + 3 px light stroke.
+// A list row: transparent at rest; focused = white gradient to 55% + 3 px light stroke.
 // Returns the text colour to use on it.
 uint32_t row(float x, float y, float w, float h, bool focused, bool enabled = true, float anim = 1.0f);
 // A slider track (3 px, light 30%) with a pink fill; value 0..1.
 void slider(float x, float y, float w, float value, bool focused);
 // A divider (2 px, light 20%, fading right).
 void divider(float x, float y, float w);
+// The one under a heading: pink, fading right (DIVIDER_THEME_GRADIENT).
+void themeDivider(float x, float y, float w);
+// The full-screen menus' plate: darker than the backdrop, so its icons stay behind the words.
+void plate(float x, float y, float w, float h, float opacity = 1.0f);
+// The game's own curves (motion-and-sound.md), 0..1 in and out.
+float easeSnap(float k); // cubic-bezier(.28,0,0,1): rows coming in
+float easePop(float k);  // cubic-bezier(0,.82,.2,1): the chosen tab growing
 // Header tabs as in photo mode: icons/labels, the active one pink with an underline.
 // maxW > 0: tighter spacing, then a smaller size, until the strip fits in maxW.
 void tabStrip(float x, float y, const char *const *labels, int count, int active, float px = 22.0f, float maxW = 0,
@@ -99,7 +106,8 @@ void tabStrip(float x, float y, const char *const *labels, int count, int active
 // A control hint ("SAVE PHOTO [X]"), right-aligned at (right, y); returns its width.
 bool drawsInWindow(); // our own window: never part of a grabbed frame
 float hint(float right, float y, const std::string &label, const std::string &glyph, bool enabled = true);
-// A button glyph: a rounded key cap with its label (keyboard) or pad name.
+// A button glyph, solid white with black letters as the game's: a disc for a
+// controller's A/B/X/Y, a rounded cap for everything else. c: the cap's colour.
 float glyph(float x, float y, const std::string &label, float px = 18.0f, uint32_t c = col::Text);
 
 } // namespace ve::vui

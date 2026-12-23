@@ -28,10 +28,13 @@ call "%VCVARS%" >nul
 if not exist build\obj mkdir build\obj
 if /i "%~1"=="addon" goto build_addon
 
+rc /nologo /fo build\obj\ViceEditor.res src\ViceEditor.rc
+if errorlevel 1 exit /b 1
+
 rem Simple Camera's sources (camera, input, game helpers), its VISE host shim, and ViceEditor (src\ve).
 cl /nologo /MP6 /std:c++17 /O2 /EHsc /MT /LD /utf-8 /W3 /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DSC_HOST_VISE ^
    /I"%SDK%\inc" /I"%~dp0external\vise\include" /Iexternal\reshade /Iexternal\imgui /Isrc /Isrc\vise /Isrc\ve ^
-   /Fobuild\obj\ src\*.cpp src\vise\*.cpp src\ve\*.cpp ^
+   /Fobuild\obj\ src\*.cpp src\vise\*.cpp src\ve\*.cpp build\obj\ViceEditor.res ^
    /link user32.lib gdi32.lib psapi.lib ole32.lib shell32.lib comdlg32.lib d3d12.lib dxgi.lib d2d1.lib dwrite.lib windowscodecs.lib ^
    /IMPLIB:build\obj\ViceEditor.lib /OUT:build\ViceEditor.asi
 if errorlevel 1 exit /b 1
