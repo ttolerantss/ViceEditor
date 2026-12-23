@@ -81,6 +81,33 @@ void ClipWriter::writeFrame(float t, const std::vector<Sample> &samples, const s
     if (s.poseBones) put(pose->bones.data(), s.poseBones * sizeof(PoseBone));
     if (ClipEntity *e = entity(s.entity)) e->lastFrame = m_header.frameCount;
   }
+  // Bone sizes, after everything older versions read. Most are full size or at rest.
+  bool tagged = false;
+  std::vector<uint8_t> full;
+  for (uint16_t i = 0; i < count && i < poses.size(); ++i) {
+    const PoseFrame &p = poses[i];
+    const uint16_t n = uint16_t(std::min<size_t>(p.bones.size(), kMaxPoseBones));
+    if (!n || p.sizes.size() < n) continue;
+    if (!tagged) put("SIZ1", 4);
+    tagged = true;
+    full.assign((size_t(n) + 7) / 8, 0);
+    uint16_t others = 0;
+    auto rest = [](const PoseSize &z) { return z.s[0] == kSizeAtRest; };
+    auto one = [](const PoseSize &z) { return z.s[0] == kSizeOne && z.s[1] == kSizeOne && z.s[2] == kSizeOne; };
+    for (uint16_t b = 0; b < n; ++b) {
+      if (one(p.sizes[b])) full[b / 8] |= uint8_t(1u << (b % 8));
+      else others += !rest(p.sizes[b]);
+    }
+    put(&i, 2);
+    put(&n, 2);
+    put(full.data(), full.size());
+    put(&others, 2);
+    for (uint16_t b = 0; b < n; ++b)
+      if (!one(p.sizes[b]) && !rest(p.sizes[b])) {
+        put(&b, 2);
+        put(&p.sizes[b], sizeof(PoseSize));
+      }
+  }
   bytes = uint32_t(m_buf.size());
   memcpy(m_buf.data(), &bytes, 4);
   fwrite(m_buf.data(), 1, m_buf.size(), static_cast<FILE *>(m_file));
@@ -336,6 +363,31 @@ bool loadClip(const std::string &path, Clip &out, bool headerOnly) {
           p += n;
         }
         fr.samples.push_back(smp);
+      }
+      if (ok && end - p >= 4 && memcmp(p, "SIZ1", 4) == 0) {
+        p += 4;
+        while (end - p >= 4) {
+          uint16_t at = 0, n = 0, others = 0;
+          memcpy(&at, p, 2);
+          memcpy(&n, p + 2, 2);
+          const ptrdiff_t bits = (ptrdiff_t(n) + 7) / 8;
+          if (at >= fr.poses.size() || n != fr.poses[at].bones.size() || end - p < 4 + bits + 2) break;
+          const uint8_t *full = p + 4;
+          memcpy(&others, full + bits, 2);
+          p = full + bits + 2;
+          if (end - p < ptrdiff_t(others) * 8) break;
+          std::vector<PoseSize> &z = fr.poses[at].sizes;
+          z.resize(n);
+          for (uint16_t b = 0; b < n; ++b) {
+            const int16_t v = full[b / 8] >> (b % 8) & 1 ? kSizeOne : kSizeAtRest;
+            z[b] = {{v, v, v}};
+          }
+          for (uint16_t k = 0; k < others; ++k, p += 8) {
+            uint16_t b = 0;
+            memcpy(&b, p, 2);
+            if (b < n) memcpy(&z[b], p + 2, sizeof(PoseSize));
+          }
+        }
       }
       out.frames.push_back(std::move(fr));
     }

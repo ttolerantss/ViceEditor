@@ -60,6 +60,8 @@ struct Tracked {
   bool haveState = false;
   uint32_t windowBase = 0;      // vehicles: windows missing / open when first seen
   ClipEvent lastState;          // the last state event written
+  float impactUntil = -1;       // peds: a shot was fired; look for where it lands until then
+  float impact[3] = {};         // the last one seen
   int lookTries = 0;            // peds: reads of the look left (0 = have it)
   int lookTick = 0;             // samples until the next
   size_t lookItems = 0;         // peds: pieces in the look written so far
@@ -70,6 +72,7 @@ int g_fuller = 0; // peds whose clothes were read again with more pieces
 size_t g_asker = 0; // whose surroundings are looked at next (see lookFurther)
 int g_further = 0;  // cars first seen that way
 bool g_recState = true, g_recWeapons = true, g_recCamera = true, g_recSound = true;
+int g_impacts = 0; // bullets seen to land
 int g_hitches = 0; // samples whose time was corrected (see catchUp)
 float g_nextWorld = 0;
 int g_lateLooks = 0; // peds whose clothes were only readable some time after they were first seen
@@ -125,6 +128,7 @@ void recordVehicle(Tracked &t) {
 // What a ped holds, and whether it's firing: an event when either changes.
 void recordWeapon(Tracked &t) {
   bool firing = nat::shooting(t.handle);
+  if (!t.haveState) nat::lastImpact(t.handle, t.impact); // from before the clip
   uint32_t w = t.haveState ? evBits(t.lastState, 0) : 0;
   if (t.stateTick-- <= 0) {
     t.stateTick = 3;
@@ -141,6 +145,7 @@ void recordWeapon(Tracked &t) {
   t.lastState = e;
   t.haveState = true;
   g_writer.addEvent(e);
+  if (firing) t.impactUntil = g_time + 0.25f;
 }
 
 // The camera the player was looking through, every sample; clock and weather once a second.
@@ -302,6 +307,23 @@ void recordWheels(const Entity &car) {
   g_writer.addEvent(e);
 }
 
+// Every tick: a bullet lands in the frame it was fired in, or a few later.
+void pollImpacts() {
+  for (Tracked &t : g_tracked) {
+    if (t.kind == EntityKind::Vehicle || g_time > t.impactUntil || !nat::exists(t.handle)) continue;
+    float at[3];
+    if (!nat::lastImpact(t.handle, at) || memcmp(at, t.impact, sizeof(at)) == 0) continue;
+    memcpy(t.impact, at, sizeof(at));
+    ClipEvent e;
+    e.t = g_time;
+    e.entity = uint16_t(t.id);
+    e.kind = kEvImpact;
+    for (int i = 0; i < 3; ++i) e.v[i] = at[i];
+    g_writer.addEvent(e);
+    ++g_impacts;
+  }
+}
+
 // Between samples too: a shot shows for one frame only, and samples miss some.
 void pollShots() {
   if (!g_recWeapons) return;
@@ -435,6 +457,7 @@ void sample() {
         }
       } else {
         pose.bones.clear();
+        pose.sizes.clear();
         ++t.staleSamples;
       }
       // No new pose for half a second: the ped's pose state may not have
@@ -600,7 +623,8 @@ void stop() {
   game::log("recorder: clothes read late for %d peds, fuller the second time for %d, never for %d (animals have none)", g_lateLooks,
             g_fuller, bare);
   game::log("recorder: %d cars noticed from farther off", g_further);
-  g_lateLooks = g_fuller = g_further = 0;
+  game::log("recorder: %d bullets seen to land", g_impacts);
+  g_lateLooks = g_fuller = g_further = g_impacts = 0;
   game::log("clip saved: %s, %u frames, %.2f s", g_path.c_str(), frames, g_time);
 }
 
@@ -626,6 +650,7 @@ void tick() {
   } else {
     pollShots();
   }
+  pollImpacts();
   if (!g_pictured && g_time >= 0.5f) {
     g_pictured = true;
     thumbs::ask(g_path);

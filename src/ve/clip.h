@@ -10,6 +10,9 @@
 //   ClipHeader
 //   frames: repeated { u32 bytes; f32 t; u16 count; u16 pad; Sample[count] }
 //           each Sample may be followed by its pose block (Sample::poseBones > 0)
+//           optional, after the samples: 'SIZ1', then per pose the bones' sizes
+//             { u16 sample; u16 bones; u8 fullSize[(bones + 7) / 8] (a bit each); u16 n;
+//               { u16 bone; PoseSize }[n] }; a bone in neither is at rest
 //   ClipEntity[header.entityCount] at header.entityTableOffset (written on stop)
 //   optional, after the table: 'VMD1' u32 count, then per vehicle
 //     { u32 entity; u32 n; u32 modItem[n] }   (fitted mod items: paint, parts)
@@ -116,6 +119,7 @@ enum EventKind : uint8_t {
                   // v4 bits: windows broken | tyres burst << 8 | doors off << 16 | siren << 24
   kEvWeapon = 4,  // v0 weapon hash (bits); flags & 1 = shooting
   kEvWheels = 5,  // the player's car: v0..v5 each wheel's spin (rad/s); flags & 1 = doing a burnout
+  kEvImpact = 6,  // entity: who fired; v0..v2 where the bullet landed
 };
 struct ClipEvent {
   float t = 0;
@@ -138,7 +142,18 @@ struct PoseBone {
   int16_t q[4];
   float t[3];
 };
+// The same bone's size, 1 = 4096 (muscles and clothes swell and shrink a little).
+struct PoseSize {
+  int16_t s[3];
+};
 #pragma pack(pop)
+
+constexpr int16_t kSizeOne = 4096, kSizeAtRest = 0x7FFF; // at rest: the skeleton's own
+inline int16_t packSize(float v) {
+  const float f = v * 4096.f;
+  return !(f > -32766.f) ? int16_t(-32766) : (f < 32766.f ? int16_t(f < 0 ? f - 0.5f : f + 0.5f) : int16_t(32766));
+}
+inline float unpackSize(int16_t v) { return float(v) / 4096.f; }
 
 // A run of a pose's bones: the body, the face, one garment... (see posematch.h)
 struct PoseGroup {
@@ -149,6 +164,7 @@ struct PoseGroup {
 
 struct PoseFrame {
   std::vector<PoseBone> bones;
+  std::vector<PoseSize> sizes;   // one per bone, or empty: not known (clips from before 12-23)
   std::vector<PoseGroup> groups; // empty: not known (clips from before 12-22)
 };
 

@@ -6,6 +6,7 @@
 #include "posehook.h"
 #include "wheels.h"
 #include "climb.h"
+#include "shots.h"
 
 #include <algorithm>
 
@@ -56,6 +57,7 @@ struct Actor {
   std::vector<climb::Climb> climbs; // peds: getting in and out of vehicles
   float seat[3] = {};        // their place in the vehicle, seen live
   bool seatKnown = false;
+  bool solid = false;        // peds: can be hit, while a bullet comes their way
   ULONGLONG weaponAt = 0;    // peds: when the weapon was last put in the hand
 };
 
@@ -164,6 +166,7 @@ struct Stage {
   std::vector<Actor> actors;
   std::vector<Target> targets;
   std::vector<std::unique_ptr<std::string>> labels; // stable c_str() for targets
+  std::vector<shots::Shot> shots; // in time order
   bool dressed = false; // shown before: everyone's clothes were put on once more
 };
 
@@ -321,6 +324,14 @@ void blendPose(const PoseFrame &a, const PoseFrame &b, float k, PoseFrame &out) 
   size_t n = a.bones.size();
   if (b.bones.size() != n) { out = a; return; }
   out.bones.resize(n);
+  const bool sized = a.sizes.size() == n && b.sizes.size() == n;
+  out.sizes.resize(sized ? n : 0);
+  for (size_t i = 0; i < out.sizes.size(); ++i) {
+    const PoseSize &x = a.sizes[i], &y = b.sizes[i];
+    const bool rest = x.s[0] == kSizeAtRest || y.s[0] == kSizeAtRest;
+    for (int c = 0; c < 3; ++c)
+      out.sizes[i].s[c] = rest ? (k < 0.5f ? x : y).s[c] : int16_t(lrintf(lerp(float(x.s[c]), float(y.s[c]), k)));
+  }
   for (size_t i = 0; i < n; ++i) {
     const PoseBone &x = a.bones[i], &y = b.bones[i];
     // At rest in one of the two (a zero rotation, no position): the nearer one as it is.
@@ -1198,6 +1209,52 @@ uint32_t weaponAt(const Clip &clip, uint16_t id, float t) {
 // that is where the flash, the sound, the holes and the broken glass come from.
 bool g_shotsHeld = false;
 Entity g_shooter; // fired last tick: did the game take it as a shot?
+
+// Whom that bullet was meant for, looked at a few ticks later (for the log).
+struct Aimed { Entity by, at; uint32_t id = 0; float t = 0, to[3] = {}, before[3] = {}; int ticks = 0; };
+std::vector<Aimed> g_aimed;
+void tellHits() {
+  static int s_told = 0;
+  for (size_t i = 0; i < g_aimed.size();) {
+    Aimed &a = g_aimed[i];
+    if (++a.ticks < 5) { ++i; continue; }
+    float is[3] = {};
+    if (s_told < 30 && nat::exists(a.by) && nat::exists(a.at)) {
+      ++s_told;
+      const bool any = nat::lastImpact(a.by, is) && memcmp(is, a.before, sizeof(is)) != 0;
+      const float dx = is[0] - a.to[0], dy = is[1] - a.to[1], dz = is[2] - a.to[2];
+      if (any) game::log("replay: the shot at %.2f landed %.2f m from where it hit ped %u; bloody %d", a.t,
+                         sqrtf(dx * dx + dy * dy + dz * dz), a.id, nat::bloody(a.at));
+      else game::log("replay: the shot at %.2f for ped %u wasn't seen to land; bloody %d", a.t, a.id, nat::bloody(a.at));
+    }
+    g_aimed.erase(g_aimed.begin() + ptrdiff_t(i));
+  }
+}
+
+// Stand-ins pass through everything, bullets too. Whoever is about to be hit is
+// made solid just before (the game feels it from the next tick on) and until the
+// bullet has landed; they are put in their place every tick all the same.
+void solidForShots(const Stage &now, float t, bool playing) {
+  static const bool s_on = paths::iniInt("ReplayShots", 1) == 1 && paths::iniInt("ShotsHitPeople", 1) == 1;
+  std::vector<uint16_t> want;
+  if (s_on && playing)
+    for (const shots::Shot &s : now.shots)
+      if (t > s.t - 0.25f && t < s.t + 0.3f) want.insert(want.end(), s.bodies.begin(), s.bodies.end());
+  auto set = [](Actor &a, bool on) {
+    a.solid = on;
+    if (!nat::exists(a.handle)) return;
+    ENTITY::SET_ENTITY_COMPLETELY_DISABLE_COLLISION(a.handle, on ? TRUE : FALSE, TRUE);
+    nat::collision(a.handle, on);
+  };
+  for (int pass = 0; pass < 2; ++pass) // off first: clips can share someone
+    for (Stage &st : g_stages)
+      for (Actor &a : st.actors) {
+        if (a.kind != EntityKind::Ped) continue;
+        const bool on = &st == &now && a.shown && std::find(want.begin(), want.end(), uint16_t(a.id)) != want.end();
+        if (on != a.solid && int(on) == pass) set(a, on);
+      }
+}
+
 void fireShots(Stage &st, float t, bool playing) {
   if (g_shooter.valid()) {
     static int s_told = 0;
@@ -1215,18 +1272,27 @@ void fireShots(Stage &st, float t, bool playing) {
   s_clip = &clip;
   s_last = t;
   if (!on) return;
-  auto it = std::upper_bound(clip.events.begin(), clip.events.end(), from, [](float v, const ClipEvent &e) { return v < e.t; });
-  for (; it != clip.events.end() && it->t <= t; ++it) {
-    if (it->kind != kEvWeapon || !(it->flags & 1)) continue;
+  auto it = std::upper_bound(st.shots.begin(), st.shots.end(), from, [](float v, const shots::Shot &s) { return v < s.t; });
+  for (; it != st.shots.end() && it->t <= t; ++it) {
     Actor *a = nullptr;
     for (Actor &o : st.actors)
-      if (o.id == it->entity) a = &o;
-    const uint32_t weapon = evBits(*it, 0);
-    if (!a || !weapon || weapon == kUnarmed || !nat::exists(a->handle)) continue;
+      if (o.id == it->by) a = &o;
+    const uint32_t weapon = it->weapon;
+    if (!a || !nat::exists(a->handle)) continue;
     Vector3 at = nat::coords(a->handle), dir = game::vec(0, 1, 0), to;
     float p[3], r[3], fov;
     const bool player = a->kind == EntityKind::Player;
-    if (player && clip.cameraAt(it->t, p, r, fov)) { // the player aimed where the camera looked
+    if (it->known) { // where it landed, and a little on: it must reach that far
+      to = game::vec(it->to[0], it->to[1], it->to[2]);
+      dir = game::vec(to.x - at.x, to.y - at.y, to.z - at.z - 0.5f);
+      const float len = sqrtf(dir.x * dir.x + dir.y * dir.y + dir.z * dir.z);
+      if (len > 0.5f) {
+        dir = game::vec(dir.x / len, dir.y / len, dir.z / len);
+        to = game::vec(to.x + dir.x * 0.3f, to.y + dir.y * 0.3f, to.z + dir.z * 0.3f);
+      } else {
+        dir = game::vec(0, 0, 0);
+      }
+    } else if (player && clip.cameraAt(it->t, p, r, fov)) { // the player aimed where the camera looked
       dir = forwardOf(r);
       Vector3 eye = game::vec(p[0], p[1], p[2]), hit;
       // From just past the player, so nothing behind them is taken for the target.
@@ -1243,6 +1309,19 @@ void fireShots(Stage &st, float t, bool playing) {
       to = game::vec(at.x + dir.x * 40.f, at.y + dir.y * 40.f, at.z + 0.4f + dir.z * 40.f);
     }
     const bool holds = nat::currentWeapon(a->handle) == weapon;
+    if (!it->bodies.empty() && g_aimed.size() < 8)
+      for (const Actor &o : st.actors)
+        if (o.kind == EntityKind::Ped && o.id == it->bodies.front()) {
+          Aimed w;
+          w.by = a->handle;
+          w.at = o.handle;
+          w.id = o.id;
+          w.t = it->t;
+          memcpy(w.to, it->to, sizeof(w.to));
+          nat::lastImpact(a->handle, w.before);
+          g_aimed.push_back(w);
+          break;
+        }
     if (holds) nat::shootAt(a->handle, to);
     g_shooter = a->handle;
     if (!holds) nat::bulletBetween(game::vec(at.x + dir.x * 0.7f, at.y + dir.y * 0.7f, at.z + 0.5f), to, weapon, a->handle);
@@ -1309,6 +1388,7 @@ bool stage(const std::vector<const Clip *> &clips, void (*progress)(float)) {
   for (size_t i = 0; i < clips.size(); ++i) {
     g_stages[i].clip = clips[i];
     if (!clips[i] || clips[i]->frames.empty()) continue;
+    g_stages[i].shots = shots::find(*clips[i]);
     // An equal share each, and what one clip doesn't need goes to the next ones.
     // First come first served, a third clip got 2 of its 192 people and cars.
     const int share = g_left / std::max(1, toStage--);
@@ -1551,6 +1631,7 @@ void apply(float t, bool playing) {
   const Entity player = game::playerPed();
   constexpr float kBeyond = 3.f; // seconds a passing car is carried on past what was recorded
   static const bool s_seatedPoses = paths::iniInt("SeatedPoses", 1) == 1;
+  static const bool s_sizes = paths::iniInt("BoneSizes", 1) == 1;
   auto drivePose = [&](Actor &a, const Blend &b) {
     if (a.poseSlot < 0) return;
     if (b.pa && b.pb && !b.pa->bones.empty()) {
@@ -1560,10 +1641,12 @@ void apply(float t, bool playing) {
       if (la != lb && b.k >= 0.5f) la = lb;
       if (la) pose.groups = la->groups;
       else pose.groups.clear();
+      if (!s_sizes) pose.sizes.clear();
       pose::setPose(a.poseSlot, pose);
     } else if (const PoseFrame *held = poseBefore(clip, a.id, t)) {
       pose = *held; // clips recorded before poses were held
       if (const PoseLayout *l = clip.layoutAt(a.id, t)) pose.groups = l->groups;
+      if (!s_sizes) pose.sizes.clear();
       pose::setPose(a.poseSlot, pose);
     }
   };
@@ -1791,6 +1874,8 @@ void apply(float t, bool playing) {
     }
     drivePose(a, b);
   }
+  solidForShots(*st, t, playing);
+  tellHits();
   fireShots(*st, t, playing); // everyone is in place, and armed
 }
 

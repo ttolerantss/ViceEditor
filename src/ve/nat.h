@@ -236,6 +236,14 @@ inline bool probe(const Vector3 &a, const Vector3 &b, Entity ignore, Vector3 &hi
   hit = game::vec(p[0], p[1], p[2]);
   return p[0] != 0.f || p[1] != 0.f;
 }
+// Where this ped's last bullet landed. False: nowhere yet.
+inline bool lastImpact(Entity ped, float out[3]) {
+  alignas(16) float v[8] = {};
+  if (!vh::invoke<BOOL>(0x6C87037D8038A882ull, ped, reinterpret_cast<uint64_t>(v))) return false;
+  for (int i = 0; i < 3; ++i) out[i] = v[i];
+  return v[0] != 0.f || v[1] != 0.f;
+}
+inline bool bloody(Entity ped) { return vh::invoke<BOOL>(0xE63EAC6E775AA9B4ull, ped) != 0; }
 inline bool shooting(Entity ped) { return vh::invoke<BOOL>(0x32F80E5ECB9E97D7ull, ped) != 0; }
 
 // Vehicle light groups and the engine (VISE vehicle-paints-cosmetics 5.1).

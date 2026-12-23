@@ -82,8 +82,10 @@ struct Slot {
   std::atomic<uint64_t> frameNo{0};
   std::atomic<uint64_t> seen{0}; // pass calls for this slot's state
   uint32_t count = 0;
-  uint32_t scales = 0; // Watch: hash of the bones' scales, which aren't recorded
+  uint32_t scales = 0; // Watch: hash of the bones' scales
   PoseBone bones[kMaxPoseBones];
+  PoseSize sizes[kMaxPoseBones];
+  bool sized = false;            // Drive: sizes hold something
   uint32_t groupCount = 0;       // Watch: as captured. Drive: the skeleton mapTo is for
   PoseGroup groups[kMaxGroups];
   int32_t mapTo[kMaxGroups];     // Drive: first recorded bone of each of those groups, -1 = the game's
@@ -185,7 +187,10 @@ void copyOut(Slot &s, const float *frame, const ChannelRecord *rec, size_t bones
       b.t[1] = b.t[2] = 0;
     }
     const float *z = idx(r.scale) + 3 <= kMaxFrameFloats ? frame + idx(r.scale) : nullptr;
-    if (z && !atRest(z) && (fabsf(z[0] - 1.f) > 0.01f || fabsf(z[1] - 1.f) > 0.01f || fabsf(z[2] - 1.f) > 0.01f)) {
+    PoseSize &size = s.sizes[i];
+    const bool sizeRest = !z || atRest(z) || !std::isfinite(z[0] + z[1] + z[2]);
+    for (int k = 0; k < 3; ++k) size.s[k] = sizeRest ? kSizeAtRest : packSize(z[k]);
+    if (!sizeRest && (fabsf(z[0] - 1.f) > 0.01f || fabsf(z[1] - 1.f) > 0.01f || fabsf(z[2] - 1.f) > 0.01f)) {
       ++scaled;
       for (int k = 0; k < 3; ++k) scales = (scales ^ uint32_t(int(z[k] * 100.f))) * 16777619u;
     }
@@ -216,7 +221,7 @@ void publishLive(Slot &s, const uint8_t *state, const PoseGroup *now, uint32_t g
   s.liveSeq.fetch_add(1, std::memory_order_acq_rel); // even
 }
 
-void copyGroupIn(const PoseBone *from, size_t n, float *frame, const ChannelRecord *rec, size_t floats) {
+void copyGroupIn(const PoseBone *from, const PoseSize *sizes, size_t n, float *frame, const ChannelRecord *rec, size_t floats) {
   const uint32_t rest[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
   for (size_t i = 0; i < n; ++i) {
     const PoseBone &b = from[i];
@@ -234,6 +239,15 @@ void copyGroupIn(const PoseBone *from, size_t n, float *frame, const ChannelReco
       float *dst = frame + idx(r.translation);
       if (std::isnan(b.t[0])) memcpy(dst, rest, 16);
       else memcpy(dst, b.t, 12);
+    }
+    if (sizes && !shared(r.scale) && idx(r.scale) + 4 <= floats) {
+      float *dst = frame + idx(r.scale);
+      if (sizes[i].s[0] == kSizeAtRest) {
+        memcpy(dst, rest, 16);
+      } else {
+        if (atRest(dst)) dst[3] = 1.f; // the fourth is kept as the game wrote it, unless that was the marker
+        for (int k = 0; k < 3; ++k) dst[k] = unpackSize(sizes[i].s[k]);
+      }
     }
   }
 }
@@ -259,7 +273,7 @@ void copyIn(Slot &s, float *frame, const ChannelRecord *rec, const uint8_t *stat
     used[from] = true;
     const int32_t start = s.mapTo[from];
     if (start < 0 || size_t(start) + now[g].bones > s.count) continue; // not in the recording: the game's own
-    copyGroupIn(s.bones + start, now[g].bones, frame, rec + at, floats);
+    copyGroupIn(s.bones + start, s.sized ? s.sizes + start : nullptr, now[g].bones, frame, rec + at, floats);
   }
   if (s.seq.load(std::memory_order_acquire) != before) return; // torn: the next frame fixes it
 }
@@ -366,6 +380,7 @@ int take(uint64_t state, int mode) {
     int expected = Free;
     if (s.mode.load() == Free && s.mode.compare_exchange_strong(expected, -1)) { // reserve
       s.count = 0;
+      s.sized = false;
       s.groupCount = 0;
       s.liveCount = 0;
       s.mappedSeq = 0;
@@ -466,6 +481,7 @@ bool latest(int slot, PoseFrame &out, uint64_t *frameNo) {
     uint32_t n = s.count;
     if (n == 0 || n > kMaxPoseBones) return false;
     out.bones.assign(s.bones, s.bones + n);
+    out.sizes.assign(s.sizes, s.sizes + n);
     out.groups.assign(s.groups, s.groups + (s.groupCount < kMaxGroups ? s.groupCount : kMaxGroups));
     if (frameNo) *frameNo = s.frameNo.load();
     if (s.seq.load(std::memory_order_acquire) == before) return true;
@@ -515,6 +531,8 @@ void setPose(int slot, const PoseFrame &pose) {
   uint32_t n = uint32_t(pose.bones.size() < kMaxPoseBones ? pose.bones.size() : kMaxPoseBones);
   s.seq.fetch_add(1, std::memory_order_acq_rel);
   memcpy(s.bones, pose.bones.data(), n * sizeof(PoseBone));
+  s.sized = pose.sizes.size() == pose.bones.size();
+  if (s.sized) memcpy(s.sizes, pose.sizes.data(), n * sizeof(PoseSize));
   s.count = n;
   if (remap) {
     s.groupCount = uint32_t(live.size());
@@ -542,7 +560,7 @@ uint64_t seen(int slot) { return slot >= 0 && slot < kSlots ? g_slots[slot].seen
 std::string describe() {
   char buf[640];
   snprintf(buf, sizeof(buf),
-           "pose pass: %u bones not at full size, changing in %u samples (not recorded); %s, %llu calls while watching, %llu matched a watched ped, %llu refused (no groups %llu, "
+           "pose pass: %u bones not at full size, changing in %u samples; %s, %llu calls while watching, %llu matched a watched ped, %llu refused (no groups %llu, "
            "over %u groups %llu, null group %llu, over %u bones %llu; most groups %u, most bones %u), %d slots in use; "
            "cloth jobs of driven peds %llu, fed %llu, other layout %llu%s",
            g_scaled.load(), g_scaleMoves.load(), !g_installed ? "not hooked" : (g_disabled ? "DISABLED after a fault" : "hooked"),

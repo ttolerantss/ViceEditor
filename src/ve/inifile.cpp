@@ -32,6 +32,8 @@ const Item kSettings[] = {
     {"MenuMusicVolume", "40", "Its volume, 0 to 100"},
     {"MuteGameInEditor", "1", "Silence the live game while the editor is open (1 on, 0 off)"},
     {"ReplayShots", "1", "Fire recorded shots again on playback (1 on, 0 off)"},
+    {"ShotsHitPeople", "1", "People can be hit by those shots (1 on, 0 off)"},
+    {"BoneSizes", "1", "Play back the recorded sizes of muscles and clothes (1 on, 0 off)"},
     {"StandInPeds", "24", "Most people shown per clip. Lower it if playback is slow"},
     {"StandInVehicles", "32", "Most vehicles shown per clip"},
     {"StandInTotal", "160", "Most people and vehicles for a whole project"},
