@@ -32,6 +32,8 @@ struct Actor {
   ULONGLONG engineAt = 0; // vehicles: when the engine was last switched
   int engineSet = 0;      // and how often
   bool inVehicle = false;
+  int seatTicks = 0, seatTries = 0; // asked for the seat, not in it yet
+  int leaving = 0;                  // ticks left to see that they really got out
   bool restFirst = false; // vehicles: parked when first recorded: it stood there before, too
   bool restLast = false;  // and when last recorded
   bool lightsSet = false; // vehicles: light groups set from the clip (released on unstage)
@@ -1000,6 +1002,8 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
   dressStandIns(clip, st);
   checkParts(clip, st);
   for (Actor &a : st.actors)
+    if (a.kind != EntityKind::Vehicle) a.climbs = climb::find(clip, a.id);
+  for (Actor &a : st.actors)
     if (a.kind == EntityKind::Vehicle) {
       a.travel = travelOf(clip, a.id);
       a.steer = steerOf(clip, a.id);
@@ -1024,7 +1028,6 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
       };
       a.comesIn = ce.firstFrame > 1 && !playerRode(clip, ce) && straight(ce.firstFrame, +1);
       a.goesOut = ce.lastFrame + 2 < clip.frames.size() && !playerRode(clip, ce) && straight(ce.lastFrame, -1);
-      if (a.kind != EntityKind::Vehicle) a.climbs = climb::find(clip, a.id);
       float angle[wheels::kMaxWheels] = {};
       for (const ClipEvent &e : clip.events)
         if (e.kind == kEvWheels && e.entity == a.id) {
@@ -1509,6 +1512,11 @@ bool followPose(uint32_t id, float t, Vector3 &pos, float &headingDeg) {
     y += sinf(r) * w;
   }
   if (foot && x * x + y * y > 1.f) headingDeg = atan2f(y, x) / game::kDeg2Rad;
+  // In the vehicle all along: its heading, not that of someone turning in the
+  // seat to climb out. The camera swung round to the front with them.
+  Blend b, v;
+  if (!foot && blendAt(c, id, t, b) && climb::riding(b.a) && blendAt(c, b.a->vehicle, t, v))
+    headingDeg = lerpAngle(v.a->rot[2], v.b->rot[2], v.k);
   return true;
 }
 
@@ -1619,14 +1627,33 @@ void apply(float t, bool playing) {
     // Climbing in or out: out of the seat, and moved along like someone on foot.
     const climb::Climb *climbing = a.kind == EntityKind::Vehicle ? nullptr : climb::at(a.climbs, t);
     bool inVeh = (b.a->flags & kSampleInVehicle) && b.a->vehicle != 0xFFFF && !climbing;
+    bool unseated = false; // should sit, but the game hasn't put them there: carried along by us
     if (a.kind != EntityKind::Vehicle && inVeh) {
       Entity veh = actorOf(b.a->vehicle);
       if (nat::exists(veh) && !a.inVehicle) {
         nat::putPedInVehicle(a.handle, veh, b.a->seat);
         a.inVehicle = true;
+        a.seatTicks = a.seatTries = a.leaving = 0;
+        a.poseCheck = 0;
       }
+      // Asking isn't getting: right after leaving another car the seat was
+      // refused, and the driver hung in the air where the car had been.
       if (a.inVehicle) {
-        if (!a.seatKnown && !a.climbs.empty() && nat::exists(veh)) { // where the seat is, for older clips
+        if (nat::inAnyVehicle(a.handle) && nat::vehicleOf(a.handle) == veh) {
+          if (a.seatTries) game::log("replay: actor %u in the seat after asking %d more times", a.id, a.seatTries);
+          a.seatTicks = a.seatTries = 0;
+        } else if (++a.seatTicks > 3) {
+          unseated = true;
+          if (a.seatTicks >= (a.seatTries < 5 ? 5 : 30)) {
+            nat::putPedInVehicle(a.handle, veh, b.a->seat);
+            a.seatTicks = 0;
+            unseated = false; // placing them now would undo it
+            if (++a.seatTries == 5) game::log("replay: actor %u isn't let into the seat; carried along instead", a.id);
+          }
+        }
+      }
+      if (a.inVehicle && !unseated) {
+        if (!a.seatKnown && a.seatTicks == 0 && a.seatTries == 0 && !a.climbs.empty() && nat::exists(veh)) { // where the seat is, for older clips
           Vector3 l = game::worldToLocal(veh, game::localToWorld(a.handle, game::vec(0, 0, 0)));
           a.seat[0] = l.x; a.seat[1] = l.y; a.seat[2] = l.z;
           a.seatKnown = fabsf(l.x) + fabsf(l.y) > 0.05f && fabsf(l.x) < 3.f && fabsf(l.y) < 8.f && fabsf(l.z) < 3.f;
@@ -1648,28 +1675,32 @@ void apply(float t, bool playing) {
     } else if (a.inVehicle) {
       nat::warpOut(a.handle); // out of the vehicle before placing on foot
       a.inVehicle = false;
+      a.leaving = 40;
+    } else if (a.leaving > 0 && a.kind != EntityKind::Vehicle) {
+      if (--a.leaving % 4 == 0 && nat::inAnyVehicle(a.handle)) nat::exitVehicleNow(a.handle);
     }
 
     Vector3 p = game::vec(lerp(b.a->pos[0], b.b->pos[0], b.k), lerp(b.a->pos[1], b.b->pos[1], b.k),
                           lerp(b.a->pos[2], b.b->pos[2], b.k));
     Vector3 r = game::rotToGame(lerpAngle(b.a->rot[0], b.b->rot[0], b.k), lerpAngle(b.a->rot[1], b.b->rot[1], b.k),
                                 lerpAngle(b.a->rot[2], b.b->rot[2], b.k));
-    if (climbing && !((b.a->flags & kSampleInVehicle ? b.a : b.b)->flags & kSampleOwnPlace)) {
+    if ((climbing || unseated) && !((b.a->flags & kSampleInVehicle ? b.a : b.b)->flags & kSampleOwnPlace)) {
       // Older clips have the vehicle's place here: from the seat to where they
       // stand, evenly. The limbs and the turning are as recorded.
       Blend v;
-      if (blendAt(clip, climbing->vehicle, t, v)) {
+      if (blendAt(clip, climbing ? climbing->vehicle : b.a->vehicle, t, v)) {
         Vector3 car = game::vec(lerp(v.a->pos[0], v.b->pos[0], v.k), lerp(v.a->pos[1], v.b->pos[1], v.k), lerp(v.a->pos[2], v.b->pos[2], v.k));
-        const float h = lerpAngle(v.a->rot[2], v.b->rot[2], v.k) * game::kDeg2Rad, u = climb::outside(*climbing, t);
-        const float fx = climbing->foot[0] - car.x, fy = climbing->foot[1] - car.y;
+        const float h = lerpAngle(v.a->rot[2], v.b->rot[2], v.k) * game::kDeg2Rad, u = climbing ? climb::outside(*climbing, t) : 0.f;
+        const float foot[3] = {climbing ? climbing->foot[0] : car.x, climbing ? climbing->foot[1] : car.y, climbing ? climbing->foot[2] : car.z};
+        const float fx = foot[0] - car.x, fy = foot[1] - car.y;
         float l[3] = {a.seat[0], a.seat[1], a.seat[2]};
         if (!a.seatKnown) { // never seen seated: a third of the way to where they stand
           l[0] = (fx * cosf(h) + fy * sinf(h)) * 0.33f;
           l[1] = (-fx * sinf(h) + fy * cosf(h)) * 0.33f;
           l[2] = 0.f;
         }
-        p = game::vec(lerp(car.x + l[0] * cosf(h) - l[1] * sinf(h), climbing->foot[0], u),
-                      lerp(car.y + l[0] * sinf(h) + l[1] * cosf(h), climbing->foot[1], u), lerp(car.z + l[2], climbing->foot[2], u));
+        p = game::vec(lerp(car.x + l[0] * cosf(h) - l[1] * sinf(h), foot[0], u),
+                      lerp(car.y + l[0] * sinf(h) + l[1] * cosf(h), foot[1], u), lerp(car.z + l[2], foot[2], u));
       }
     }
     if (beyond != 0.f) {

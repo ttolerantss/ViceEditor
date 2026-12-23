@@ -223,15 +223,21 @@ float dist(const Vector3 &a, const Vector3 &b) {
 // Now and then the game moves on two frames while telling us of one: every car
 // then jumped ahead at once in the clip. How far the cars got, at the speed they
 // were going, says how long it really was; clip time is moved on to match.
+// As the weapon wheel opens and closes it is the other way round as well: the
+// time told is too long, and everything crawled for a moment in the clip.
 void catchUp() {
   std::vector<float> late;
+  float since = 0.f; // clip time since the last sample
   for (Tracked &t : g_tracked) {
     if (t.kind != EntityKind::Vehicle || !nat::exists(t.handle)) continue;
     Vector3 p = nat::coords(t.handle), v = nat::velocity(t.handle);
     float speed = 0.5f * (sqrtf(v.x * v.x + v.y * v.y + v.z * v.z) +
                           sqrtf(t.lastVel.x * t.lastVel.x + t.lastVel.y * t.lastVel.y + t.lastVel.z * t.lastVel.z));
     float dt = g_time - t.lastT;
-    if (t.haveLast && speed > 3.f && dt > 0.001f) late.push_back(dist(p, t.lastPos) / speed - dt);
+    if (t.haveLast && speed > 3.f && dt > 0.001f) {
+      late.push_back(dist(p, t.lastPos) / speed - dt);
+      since = fmaxf(since, dt);
+    }
     t.haveLast = true;
     t.lastPos = p;
     t.lastVel = v;
@@ -240,7 +246,12 @@ void catchUp() {
   if (late.empty()) return;
   std::sort(late.begin(), late.end());
   float by = late[late.size() / 2]; // the middle one: a single car set down elsewhere doesn't count
-  if (by < 0.008f || by > 0.2f) return; // as it should be, or not a skipped frame
+  if (fabsf(by) < 0.008f || by > 0.2f) return; // as it should be, or not a skipped frame
+  if (by < 0.f) { // only when the cars agree: one braking hard or hitting something also gets less far
+    if (late.size() < 3 || late[late.size() * 3 / 4] - late[late.size() / 4] > 0.006f) return;
+    by = fmaxf(by, 0.004f - since); // clip time still moves on
+    if (by >= 0.f) return;
+  }
   g_time += by;
   ++g_hitches;
   for (Tracked &t : g_tracked) t.lastT = g_time;
@@ -597,7 +608,7 @@ void tick() {
     stop();
     return;
   }
-  // Game time, so slow motion in the game is recorded as slow motion.
+  // Game time: when the weapon wheel slows the game, the clip still moves at full speed.
   float dt = game::tickDt();
   g_time += dt;
   sound::mark(g_time);

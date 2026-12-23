@@ -218,6 +218,51 @@ void record(Take &t) {
   CloseHandle(ev);
 }
 
+// The weapon wheel (or anything else that slows the game) is heard while clip
+// time barely moves: its own sounds, and the world slowed down, in chopped-up
+// bits. Those stretches of clip time, from the marks.
+struct Stretch { float from, to; };
+std::vector<Stretch> slowed(const std::vector<Mark> &marks) {
+  std::vector<Stretch> out;
+  for (size_t i = 1; i < marks.size(); ++i) {
+    auto slow = [&](size_t k) { // this tick took much longer than the clip moved on
+      return k < marks.size() && double(marks[k].clip - marks[k - 1].clip) < (marks[k].wall - marks[k - 1].wall) * 0.6;
+    };
+    if (!slow(i)) continue;
+    size_t last = i;
+    for (size_t k = i + 1; k < marks.size() && k <= last + 2; ++k)
+      if (slow(k)) last = k;
+    const Mark &a = marks[i - 1], &b = marks[last];
+    // Not a single slow frame, not a paused game (no clip time passes: skipped as it is).
+    if (b.wall - a.wall > 0.25 && b.clip - a.clip > 0.02f && b.clip - a.clip < 1.5f)
+      out.push_back({a.clip - 0.06f, b.clip + 0.12f}); // the wheel's sounds start before the slowing and ring on after it
+    i = last;
+  }
+  return out;
+}
+
+// Covered with what was heard just before, played backwards: the street goes on,
+// and nothing in it can be made out twice.
+void cover(Pcm &out, const Stretch &s) {
+  const long long n = (long long)(out.size() / 2);
+  long long a = std::max(0ll, (long long)(double(s.from) * kRate)), b = std::min(n, (long long)(double(s.to) * kRate));
+  if (b <= a) return;
+  const bool before = a >= kRate / 10;
+  const long long len = std::min<long long>(kRate * 3 / 10, before ? a : n - b), fade = std::min<long long>(960, (b - a) / 2); // 0.3 s, 20 ms
+  for (long long i = before ? a : b - 1; before ? i < b : i >= a; i += before ? 1 : -1) {
+    const long long d = before ? i - a : b - 1 - i, left = b - a - 1 - d; // from the side it is copied from; to the other
+    float k = left < fade && (before ? b < n : a > 0) ? float(left) / float(fade) : 1.f;
+    long long at = len > 1 ? d % (2 * len) : 0;
+    if (len > 1 && at >= len) at = 2 * len - 1 - at;
+    const long long from = before ? a - 1 - at : b + at;
+    for (int c = 0; c < 2; ++c) {
+      const float copy = len > 1 ? float(out[size_t(from * 2 + c)]) : 0.f;
+      int16_t &o = out[size_t(i * 2 + c)];
+      o = clip16(copy * k + float(o) * (1.f - k));
+    }
+  }
+}
+
 // Laid out on clip time, which stands still while the game is paused: the sound
 // runs on unbroken, and only where the two have come apart does it skip.
 Pcm onClipTime(const Take &t) {
@@ -247,6 +292,7 @@ Pcm onClipTime(const Take &t) {
     out[i * 2 + 1] = clip16(r * k);
     from += 1.0;
   }
+  for (const Stretch &s : slowed(t.marks)) cover(out, s);
   return out;
 }
 
@@ -544,7 +590,10 @@ void startRecording() {
 }
 
 void mark(float clipTime) {
-  if (g_take) g_take->marks.push_back({clockNow(), clipTime});
+  if (!g_take) return;
+  std::vector<Mark> &m = g_take->marks;
+  while (!m.empty() && m.back().clip > clipTime) m.pop_back(); // clip time was put back a little
+  m.push_back({clockNow(), clipTime});
 }
 
 void stopRecording(const std::string &clipPath, float duration) {

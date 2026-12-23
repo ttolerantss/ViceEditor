@@ -1679,11 +1679,16 @@ bool stripAt(float k, int &index, float &t) {
 
 // ---- The mouse on the project view ----------------------------------------------
 const float kPx = 48.f, kPy = 48.f, kPw = 520.f, kRowH = 40.f; // the panel, top left
-const int kVisible = 14;                                         // rows; more would reach the timeline
 const float kSliderW = 140.f;
 const float kLineX = 64.f, kLineH = 40.f;                        // the timeline
 float lineY() { return H() - 150.f; }
 float lineW() { return W() - 128.f; }
+// Rows the panel shows: as many as fit, with a two-line description under them,
+// above the timeline and, with more than one clip, the project strip over it.
+int visibleRows() {
+  const float top = lineY() - (g_project.clips.size() > 1 ? 130.f : 44.f); // as drawTimeline draws them
+  return std::min(14, std::max(4, int((top - 12.f - kPy - 120.f - 86.f) / kRowH)));
+}
 int g_rowScroll = 0;
 float g_tabEdges[10] = {};                                       // as last drawn
 
@@ -1852,10 +1857,11 @@ void screenProject() {
     g_row = std::min(std::max(g_row, 0), n - 1);
     int step = (left() ? -1 : 0) + (right() ? 1 : 0);
     bool act = accept();
-    if (!g_hideUi && over(kPx, kPy + 116.f, kPw, float(kVisible) * kRowH) && g_drag == Drag::None) {
+    const int fits = visibleRows();
+    if (!g_hideUi && over(kPx, kPy + 116.f, kPw, float(fits) * kRowH) && g_drag == Drag::None) {
       if (int wheel = input::mouseWheel()) {
-        g_rowScroll = std::min(std::max(g_rowScroll - wheel, 0), std::max(0, n - kVisible));
-        g_row = std::min(std::max(g_row, g_rowScroll), std::min(n, g_rowScroll + kVisible) - 1);
+        g_rowScroll = std::min(std::max(g_rowScroll - wheel, 0), std::max(0, n - fits));
+        g_row = std::min(std::max(g_row, g_rowScroll), std::min(n, g_rowScroll + fits) - 1);
       }
       int i = g_rowScroll + int((g_ptr.y - kPy - 116.f) / kRowH);
       if (i < n && (g_ptr.moved || g_ptr.pressed)) g_row = i;
@@ -2113,7 +2119,7 @@ void screenProject() {
   }
   // Photo Studio panel, top left (image 2).
   const float px = kPx, py = kPy, pw = kPw, rowH = kRowH;
-  const int visible = kVisible;
+  const int visible = visibleRows();
   int &scroll = g_rowScroll;
   scroll = std::min(std::max(scroll, 0), std::max(0, n - visible));
   if (g_row < scroll) scroll = g_row;

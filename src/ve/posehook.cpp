@@ -82,6 +82,7 @@ struct Slot {
   std::atomic<uint64_t> frameNo{0};
   std::atomic<uint64_t> seen{0}; // pass calls for this slot's state
   uint32_t count = 0;
+  uint32_t scales = 0; // Watch: hash of the bones' scales, which aren't recorded
   PoseBone bones[kMaxPoseBones];
   uint32_t groupCount = 0;       // Watch: as captured. Drive: the skeleton mapTo is for
   PoseGroup groups[kMaxGroups];
@@ -101,6 +102,7 @@ std::atomic<int> g_used{0};
 std::atomic<uint64_t> g_calls{0}, g_matches{0}, g_noBones{0};
 // Why a layout was refused: no groups, too many groups, a null group, too many bones.
 std::atomic<uint64_t> g_why[4]{};
+std::atomic<uint32_t> g_scaled{0}, g_scaleMoves{0}; // bones that aren't at full size; samples in which that changed
 std::atomic<uint32_t> g_maxGroups{0}, g_maxBones{0}; // fast path: nothing watched or driven
 
 bool startsWith(uintptr_t addr, const uint8_t *bytes, size_t n) {
@@ -162,6 +164,7 @@ inline bool atRest(const float *v) { return *reinterpret_cast<const uint32_t *>(
 void copyOut(Slot &s, const float *frame, const ChannelRecord *rec, size_t bones, const uint8_t *state) {
   s.seq.fetch_add(1, std::memory_order_acq_rel); // odd
   s.groupCount = readGroups(state, s.groups);
+  uint32_t scaled = 0, scales = 2166136261u;
   for (size_t i = 0; i < bones; ++i) {
     PoseBone &b = s.bones[i];
     const ChannelRecord &r = rec[i];
@@ -181,7 +184,15 @@ void copyOut(Slot &s, const float *frame, const ChannelRecord *rec, size_t bones
       b.t[0] = NAN;
       b.t[1] = b.t[2] = 0;
     }
+    const float *z = idx(r.scale) + 3 <= kMaxFrameFloats ? frame + idx(r.scale) : nullptr;
+    if (z && !atRest(z) && (fabsf(z[0] - 1.f) > 0.01f || fabsf(z[1] - 1.f) > 0.01f || fabsf(z[2] - 1.f) > 0.01f)) {
+      ++scaled;
+      for (int k = 0; k < 3; ++k) scales = (scales ^ uint32_t(int(z[k] * 100.f))) * 16777619u;
+    }
   }
+  noteMax(g_scaled, scaled);
+  if (s.scales && s.scales != scales) g_scaleMoves.fetch_add(1, std::memory_order_relaxed);
+  s.scales = scales;
   s.count = uint32_t(bones);
   s.frameNo.fetch_add(1, std::memory_order_relaxed);
   s.seq.fetch_add(1, std::memory_order_acq_rel); // even
@@ -529,12 +540,12 @@ int meshGroups(const Entity &ped) {
 uint64_t seen(int slot) { return slot >= 0 && slot < kSlots ? g_slots[slot].seen.load() : 0; }
 
 std::string describe() {
-  char buf[560];
+  char buf[640];
   snprintf(buf, sizeof(buf),
-           "pose pass: %s, %llu calls while watching, %llu matched a watched ped, %llu refused (no groups %llu, "
+           "pose pass: %u bones not at full size, changing in %u samples (not recorded); %s, %llu calls while watching, %llu matched a watched ped, %llu refused (no groups %llu, "
            "over %u groups %llu, null group %llu, over %u bones %llu; most groups %u, most bones %u), %d slots in use; "
            "cloth jobs of driven peds %llu, fed %llu, other layout %llu%s",
-           !g_installed ? "not hooked" : (g_disabled ? "DISABLED after a fault" : "hooked"),
+           g_scaled.load(), g_scaleMoves.load(), !g_installed ? "not hooked" : (g_disabled ? "DISABLED after a fault" : "hooked"),
            (unsigned long long)g_calls.load(), (unsigned long long)g_matches.load(),
            (unsigned long long)g_noBones.load(), (unsigned long long)g_why[0].load(), kMaxGroups,
            (unsigned long long)g_why[1].load(), (unsigned long long)g_why[2].load(), kMaxPoseBones,
