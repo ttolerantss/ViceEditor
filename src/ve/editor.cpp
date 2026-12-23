@@ -18,6 +18,7 @@
 #include "session.h"
 #include "sound.h"
 #include "thumbs.h"
+#include "timeline.h"
 #include "music.h"
 #include "vui.h"
 #include "world.h"
@@ -1078,7 +1079,7 @@ void keyframeHere() {
 void deleteKeyHere() {
   ProjectClip *pc = session::pclip();
   int i = pc ? keyAt(*pc, g_t, 0.04f) : -1;
-  if (i < 0) { say("No keyframe here. " + g(Act::PrevKeyframe) + " / " + g(Act::NextKeyframe) + ", or a click on one, goes to it."); return; }
+  if (i < 0) { say("No keyframe here. " + g(Act::ClipStart) + " / " + g(Act::ClipEnd) + ", or a click on one, goes to it."); return; }
   saveUndo("");
   pc->keys.erase(pc->keys.begin() + i);
   say("Keyframe deleted.", 1.5f);
@@ -1794,6 +1795,17 @@ void drawGuides(const Settings &s) {
 // The project timeline: every clip end to end (trimmed, at its playback
 // speed), the clip being edited lit, a playhead over the whole film.
 const float kStripH = 26.f;
+// The playhead: a line down the track, with a head above it to take hold of.
+void drawPlayhead(float x, float y, float h, bool hot) {
+  const float r = hot ? 9.f : 7.f, top = y - (hot ? 14.f : 12.f);
+  rect(x - r, top, r * 2.f, 6.f, col::Focus, 2.f);
+  for (float d = 5.f; top + d < y; d += 1.f) { // narrowing to the line
+    float half = fmaxf(1.5f, r * (1.f - (d - 5.f) / (y - top - 5.f)));
+    rect(x - half, top + d, half * 2.f, 1.5f, col::Focus);
+  }
+  rect(x - 1.5f, y, 3.f, h, col::Focus);
+}
+bool overStrip();
 void drawProjectStrip(float x, float y, float w) {
   int n = int(g_project.clips.size());
   if (n < 1) return;
@@ -1824,7 +1836,7 @@ void drawProjectStrip(float x, float y, float w) {
     cx += sw;
   }
   float px = x + w * now / total;
-  rect(px - 1.5f, y - 4.f, 3.f, h + 8.f, col::Focus);
+  drawPlayhead(px, y, h + 4.f, overStrip());
 }
 
 // The place on the project strip at k (0..1): which clip, and the time in it.
@@ -1872,18 +1884,20 @@ bool g_dragSaved = false; // its undo step is saved
 
 // What a press on the timeline would take hold of.
 Drag timelineAt(const ProjectClip &pc, float dur, int &key) {
-  const float y = lineY(), w = lineW();
-  if (!over(kLineX - 16.f, y - 6.f, w + 32.f, kLineH + 16.f)) return Drag::None;
-  float in = kLineX + w * session::start() / dur, out = kLineX + w * session::end() / dur;
-  if (g_ptr.x >= in - 14.f && g_ptr.x <= in + 1.f) return Drag::Start; // the handles sit outside the kept part
-  if (g_ptr.x <= out + 14.f && g_ptr.x >= out - 1.f) return Drag::End;
-  key = -1;
-  float best = 9.f;
-  for (size_t i = 0; i < pc.keys.size(); ++i) {
-    float d = fabsf(kLineX + w * pc.keys[i].t / dur - g_ptr.x);
-    if (d < best) { best = d; key = int(i); }
+  if (!g_ptr.on || !g_ptr.seen) return Drag::None;
+  using timeline::Part;
+  switch (timeline::partAt(pc.keys, session::start(), session::end(), dur, kLineX, lineY(), lineW(), kLineH, g_ptr.x, g_ptr.y, key)) {
+  case Part::Playhead: return Drag::Playhead;
+  case Part::Start: return Drag::Start;
+  case Part::End: return Drag::End;
+  case Part::Key: return Drag::Key;
+  default: return Drag::None;
   }
-  return key >= 0 ? Drag::Key : Drag::Playhead;
+}
+// The project strip, its playhead's head included.
+bool overStrip() {
+  if (g_drag != Drag::None) return g_drag == Drag::Strip;
+  return g_project.clips.size() > 1 && over(kLineX - 10.f, lineY() - 110.f, lineW() + 20.f, kStripH + 18.f);
 }
 
 void drawPointer() {
@@ -1929,8 +1943,7 @@ void drawTimeline() {
     rect(kx - 6.f, y + h * 0.5f - 6.f, 12.f, 12.f, here ? col::Focus : col::Accent, 2.f);
   }
   // Playhead.
-  float px = x + w * g_t / dur;
-  rect(px - 1.5f, y, 3.f, h, col::Focus);
+  drawPlayhead(x + w * g_t / dur, y, h, hot == Drag::Playhead);
 }
 
 void doExport() {
@@ -2177,17 +2190,7 @@ void screenProject() {
   float scrubStep = binds::down(Act::ScrubFine) ? 1.f / 60.f : 1.f / 15.f;
   if (g_rScrubL.step(binds::down(Act::ScrubBack))) { g_t -= scrubStep; scrubbed = true; }
   if (g_rScrubR.step(binds::down(Act::ScrubForward))) { g_t += scrubStep; scrubbed = true; }
-  // Jump to the clip's start / end: [ and ], Home / End, or LT+LB / RT+RB. At a
-  // trimmed end already, a second press goes on to the end of the recording.
   const float first = session::first();
-  if (binds::pressed(Act::ClipStart)) {
-    g_t = fabsf(g_t - session::start()) < 1e-3f ? first : session::start();
-    scrubbed = true;
-  }
-  if (binds::pressed(Act::ClipEnd)) {
-    g_t = fabsf(g_t - session::end()) < 1e-3f ? dur : session::end();
-    scrubbed = true;
-  }
   const bool next = binds::pressed(Act::NextKeyframe);
   if (next || binds::pressed(Act::PrevKeyframe)) {
     float best = next ? 1e9f : -1e9f;
@@ -2201,8 +2204,7 @@ void screenProject() {
     if (g_drag == Drag::Key) { // a click goes to it, a drag moves it
       g_t = pc->keys[size_t(g_dragItem)].t;
       scrubbed = true;
-    } else if (g_drag == Drag::None && g_project.clips.size() > 1 &&
-               over(kLineX, lineY() - 100.f, lineW(), kStripH + 8.f)) {
+    } else if (g_drag == Drag::None && overStrip()) {
       g_drag = Drag::Strip;
     }
   }
@@ -2244,6 +2246,21 @@ void screenProject() {
     if (stripAt(at, clipAt, t) && (clipAt == session::index() || enterClip(clipAt, true))) {
       g_t = t;
       scrubbed = true;
+    }
+  }
+  // Jump: [ and ], Home / End, or LT+LB / RT+RB. From keyframe to keyframe, to
+  // the clip's start or end, then on into the clip beside it. Last here, as it
+  // may change the clip.
+  if (int dir = (binds::pressed(Act::ClipEnd) ? 1 : 0) - (binds::pressed(Act::ClipStart) ? 1 : 0)) {
+    float stop = 0.f;
+    if (timeline::nextStop(session::pclip()->keys, g_t, session::start(), session::end(), dir, stop)) {
+      g_t = stop;
+      scrubbed = true;
+    } else {
+      int beside = nextPlayable(session::index(), dir);
+      if (beside < 0) say(dir > 0 ? "This is the end of the project." : "This is the start of the project.", 1.5f);
+      else if (enterClip(beside, dir > 0)) scrubbed = true;
+      g_playing = false;
     }
   }
   if (scrubbed) g_playing = false; // moving the playhead pauses
@@ -2411,7 +2428,7 @@ void screenProject() {
     hints.push_back({keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)});
     hints.push_back({g_playing ? "Pause" : "Play", g(Act::Play)});
     hints.push_back({"Scrub", g(Act::ScrubBack, Act::ScrubForward)});
-    hints.push_back({"Start / End", g(Act::ClipStart, Act::ClipEnd)});
+    hints.push_back({"Jump", g(Act::ClipStart, Act::ClipEnd)});
     if (!padConnected() || binds::hasPad(Act::EditCamera)) hints.push_back({"Edit Camera", g(Act::EditCamera)}); // with a controller, A on the first row
   }
   hintsBar(hints, true);

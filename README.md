@@ -85,9 +85,9 @@ These are the defaults. Nearly all of them can be changed in [ViceEditor.ini](#s
 | Choose or change a setting | arrows | D-pad |
 | Play / pause | P | X |
 | Scrub | Z / C (Shift for single frames) | LT / RT |
-| Jump to start / end (again: the end of the untrimmed recording) | [ and ] (or Home / End) | LT+LB / RT+RB |
+| Jump to the next stop: keyframe, clip start / end, then the clip beside it | [ and ] (or Home / End) | LT+LB / RT+RB |
 | Undo / redo | Ctrl+Z / Ctrl+Y | |
-| Trim, scrub, move a keyframe | drag on the timeline (Edit Camera off) | Clip tab: Set Start / End Here |
+| Move the playhead, trim, move a keyframe | drag on the timeline (Edit Camera off); the playhead by its head or anywhere on the track | Clip tab: Set Start / End Here |
 | Previous / next keyframe | PgUp / PgDn | |
 | Add or update keyframe | K, or the Camera row | Y |
 | Delete keyframe | Delete, or the Camera row | R3 |
