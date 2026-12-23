@@ -1,5 +1,7 @@
 // ViceEditor - hooks into the game's own UI (see gameui.h).
 #include "gameui.h"
+#include "binds.h"
+#include "game.h"
 #include "input.h"
 #include "paths.h"
 #include "probe.h"
@@ -23,8 +25,10 @@ namespace {
 
 vise_gameui_api_v1 g_ui{};
 bool g_uiReady = false;
-uint32_t g_action = 0x5181713Du; // INPUT_CONTEXT_A (VISE game_ui_runtime.hpp)
-bool g_nativePrompt = false;     // a native prompt is up right now
+uint32_t g_promptId = 0; // the game's own prompt, while it is up
+std::string g_promptText;
+bool g_promptFailed = false;
+int g_promptLost = 0;
 
 vise_handle_t g_pauseEntry{};
 std::atomic<bool> g_openRequested{false};
@@ -104,7 +108,6 @@ void init() {
   HMODULE core = GetModuleHandleW(L"vise_core.dll");
   GetFn get = core ? reinterpret_cast<GetFn>(GetProcAddress(core, "vise_core_get_gameui_api")) : nullptr;
   if (get && get(&g_ui, sizeof(g_ui)) && g_ui.available && g_ui.version >= 1) g_uiReady = true;
-  g_action = uint32_t(paths::iniInt("PromptAction", 0x5181713D));
   hostLog("gameui: native UI table %s", g_uiReady ? "found" : "not found (drawn prompt instead)");
   registerPauseEntry();
 }
@@ -115,28 +118,60 @@ void shutdown() {
   g_pauseEntry = {};
 }
 
-uint32_t promptShow(const char *text) {
-  // The game's own prompt is bound to an action it reads anyway: INPUT_CONTEXT_A
-  // is A on a controller, the handbrake, so braking ended the take. Only the
-  // toggle itself stops a recording now, and the drawn prompt names it.
-  if (paths::iniInt("NativePrompt", 0) != 1) return 0;
-  uint32_t id = 0;
+// What the prompt would say now, and the action whose picture it shows. Empty: the drawn one.
+static std::string promptWanted(uint32_t &action) {
+  static const int mode = paths::iniInt("NativePrompt", 1);
+  action = 0;
+  if (mode == 0) return "";
+  if (input::padInUse() && binds::hasPad(binds::Act::Record)) {
+    std::string before;
+    action = binds::padPrompt(binds::Act::Record, before);
+    if (!action) return ""; // View and Menu have no picture
+    return before.empty() ? "Hold to Stop Recording" : "Stop Recording: Hold " + before + " +";
+  }
+  // The game only has pictures of controller buttons; VODKA draws the key it has
+  // bound to one over it, which would be the wrong key. Mode 2 tries a prompt
+  // without a button: the game takes an action it doesn't know as none.
+  if (mode != 2) return "";
+  action = 0x56454E4Fu;
+  return "Stop Recording [" + recorder::keyName(false) + "]";
+}
+
+void promptUpdate(bool recording) {
+  static double s_checked = 0;
+  uint32_t action = 0;
+  std::string text = recording && g_uiReady && !g_promptFailed ? promptWanted(action) : "";
+  const double now = game::now();
+  // It belongs to the game script it was made in, and goes when that ends.
+  if (g_promptId && text == g_promptText && now - s_checked > 1.0 && UI_HAS(prompt_shown)) {
+    s_checked = now;
+    int32_t there = 0;
+    if (g_ui.prompt_shown(g_ui.ctx, g_promptId, &there) == VISE_OK && !there) {
+      promptHide();
+      if (++g_promptLost > 3) g_promptFailed = true; // it won't stay: draw ours
+      if (g_promptFailed) return;
+    }
+  }
+  if (g_promptId && text != g_promptText) promptHide();
+  if (!recording) { // the next recording tries again
+    g_promptFailed = false;
+    g_promptLost = 0;
+  }
+  if (text.empty() || g_promptId) return;
+  // Only a picture: the prompt's own button is never asked for. When it was (the
+  // button was A, the handbrake), braking ended the take.
   vise_status_t st = VISE_ERR_NOT_SUPPORTED;
-  if (UI_HAS(prompt_show_for)) st = g_ui.prompt_show_for(g_ui.ctx, text, g_action, &id);
-  else if (UI_HAS(prompt_show)) st = g_ui.prompt_show(g_ui.ctx, text, &id);
-  g_nativePrompt = st == VISE_OK && id != 0;
-  return g_nativePrompt ? id : 0;
+  if (UI_HAS(prompt_show_for)) st = g_ui.prompt_show_for(g_ui.ctx, text.c_str(), action, &g_promptId);
+  if (st != VISE_OK) g_promptId = 0;
+  g_promptFailed = !g_promptId;
+  g_promptText = text;
+  s_checked = now;
+  hostLog("gameui: prompt \"%s\" %s", text.c_str(), g_promptId ? "shown" : vise_status_name(st));
 }
 
-bool promptPressed(uint32_t id) {
-  if (!id || !UI_HAS(prompt_pressed)) return false;
-  int32_t pressed = 0;
-  return g_ui.prompt_pressed(g_ui.ctx, id, &pressed) == VISE_OK && pressed != 0;
-}
-
-void promptHide(uint32_t id) {
-  if (id && UI_HAS(prompt_hide)) g_ui.prompt_hide(g_ui.ctx, id);
-  g_nativePrompt = false;
+void promptHide() {
+  if (g_promptId && UI_HAS(prompt_hide)) g_ui.prompt_hide(g_ui.ctx, g_promptId);
+  g_promptId = 0;
 }
 
 void recordingBadge(float seconds) {
@@ -148,12 +183,12 @@ void recordingBadge(float seconds) {
   snprintf(t, sizeof(t), "%02d:%02d", s / 60, s % 60);
   bool blink = fmodf(time(), 1.0f) < 0.6f;
 
-  float y = g_nativePrompt ? bottom - 92.f : bottom - 44.f; // above the native prompt
+  float y = g_promptId ? bottom - 92.f : bottom - 44.f; // above the native prompt
   // REC dot + time, in the HUD's outline style (no plate).
   float tw = measure(t, Font::Mono, 22.f);
   text(t, right, y, Font::Mono, 22.f, col::Text, Right);
   rect(right - tw - 22.f, y + 7.f, 12.f, 12.f, blink ? col::Rec : withAlpha(col::Rec, 0.35f), 6.f);
-  if (g_nativePrompt) return;
+  if (g_promptId) return;
   // Drawn prompt: "STOP RECORDING [key]" as a HUD help plate (HUD_HELP_BACKGROUND).
   const bool pad = input::padInUse();
   std::string key = recorder::keyName(pad);

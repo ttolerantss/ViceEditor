@@ -41,6 +41,9 @@ bool padDown(Act a);
 bool hasPad(Act a);
 std::string keyLabel(Act a); // as the prompts show it ("Del", "Ctrl Z"); "-" when off
 std::string padLabel(Act a); // ("LT+LB")
+// The combination for a prompt of the game's own: the action whose picture is the
+// last button (0: that button has none), and the buttons held before it ("RB").
+uint32_t padPrompt(Act a, std::string &before);
 
 // Reading names, for init and the tests.
 struct Key { int vk = 0; unsigned mods = 0; }; // mods: 1 Ctrl, 2 Shift, 4 Alt

@@ -121,8 +121,7 @@ KeySave=None            ; off
 
 | Key | Default | |
 |---|---|---|
-| `NativePrompt` | `0` | 1 = the game's own Stop Recording prompt (on a controller its button is A, so the handbrake also stops the recording) |
-| `PromptAction` | `0x5181713D` | the control action the native prompt shows |
+| `NativePrompt` | `1` | the game's own Stop Recording prompt on a controller; 0 = always the drawn one, 2 = also with the keyboard, without a button picture (untested) |
 | `PauseIconIndex` | `4` | the pause row's stock icon |
 | `PauseAutoClose` | `1` | close the pause menu after picking Vice Editor |
 | `CaptureHookAtStart` | `0` | 1 = hook the frame grab at startup instead of at export |

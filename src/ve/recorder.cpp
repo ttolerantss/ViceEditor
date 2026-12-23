@@ -36,7 +36,6 @@ std::string g_path, g_lastSaved;
 float g_time = 0, g_nextSample = 0;
 double g_padHeldSince = -1;
 bool g_padLatched = false;
-uint32_t g_promptId = 0;
 
 // A tracked entity: its game handle, clip id, and pose-capture slot.
 struct Tracked {
@@ -541,7 +540,6 @@ void start() {
   g_nextSample = 0;
   g_nextWorld = 0;
   releaseTracked();
-  g_promptId = gameui::promptShow("Stop Recording");
   if (g_recSound) sound::startRecording();
   game::log("recording to %s", g_path.c_str());
 }
@@ -549,8 +547,7 @@ void start() {
 void stop() {
   if (!g_recording) return;
   g_recording = false;
-  gameui::promptHide(g_promptId);
-  g_promptId = 0;
+  gameui::promptUpdate(false);
   uint32_t frames = g_writer.frames();
   int peds = 0, posed = 0;
   bool playerPosed = false;
@@ -591,8 +588,7 @@ void stop() {
 }
 
 void tick() {
-  bool toggle = togglePressed() || (g_recording && gameui::promptPressed(g_promptId));
-  if (toggle) {
+  if (togglePressed()) {
     if (g_recording) stop();
     else start();
   }
@@ -612,6 +608,7 @@ void tick() {
   } else {
     pollShots();
   }
+  gameui::promptUpdate(true);
   gameui::recordingBadge(g_time); // the drawn fallback / running time next to the prompt
 }
 

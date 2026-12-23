@@ -72,12 +72,16 @@ const Name kKeys[] = {
     {"NumMinus", VK_SUBTRACT, "Num -"}, {"NumMultiply", VK_MULTIPLY, "Num *"}, {"NumDivide", VK_DIVIDE, "Num /"},
     {"NumDecimal", VK_DECIMAL, "Num ."},
 };
-struct PadName { const char *name; uint32_t bit; const char *shown; };
+struct PadName { const char *name; uint32_t bit; const char *shown; uint32_t action; }; // action: INPUT_SCRIPT_*, which nothing in free roam reads
 const PadName kPad[] = { // in the order a combo is read out
-    {"View", 0x0020, "View"}, {"Menu", 0x0010, "Menu"}, {"LT", 0x10000, "LT"}, {"RT", 0x20000, "RT"},
-    {"LB", 0x0100, "LB"}, {"RB", 0x0200, "RB"}, {"L3", 0x0040, "L3"}, {"R3", 0x0080, "R3"},
-    {"DPadUp", 0x0001, "D-pad Up"}, {"DPadDown", 0x0002, "D-pad Down"}, {"DPadLeft", 0x0004, "D-pad Left"},
-    {"DPadRight", 0x0008, "D-pad Right"}, {"A", 0x1000, "A"}, {"B", 0x2000, "B"}, {"X", 0x4000, "X"}, {"Y", 0x8000, "Y"},
+    {"View", 0x0020, "View", 0}, {"Menu", 0x0010, "Menu", 0},
+    {"LT", 0x10000, "LT", 0x2B314A1E}, {"RT", 0x20000, "RT", 0x26E9CD17},
+    {"LB", 0x0100, "LB", 0xE624C062}, {"RB", 0x0200, "RB", 0x91E9231C},
+    {"L3", 0x0040, "L3", 0xAADDC975}, {"R3", 0x0080, "R3", 0xD04E9FE2},
+    {"DPadUp", 0x0001, "D-pad Up", 0x0DC15ADD}, {"DPadDown", 0x0002, "D-pad Down", 0xB1DA5574},
+    {"DPadLeft", 0x0004, "D-pad Left", 0x1AF81D9E}, {"DPadRight", 0x0008, "D-pad Right", 0x82A9B758},
+    {"A", 0x1000, "A", 0x37933367}, {"B", 0x2000, "B", 0x22A3B800}, // RDOWN, RRIGHT
+    {"X", 0x4000, "X", 0xA4DB0458}, {"Y", 0x8000, "Y", 0x771D6E13}, // RLEFT, RUP
 };
 
 std::vector<Key> g_keys[kCount];
@@ -306,6 +310,16 @@ std::string padLabel(Act a) {
   for (const PadName &p : kPad)
     if (g_pads[int(a)].bits & p.bit) s += (s.empty() ? "" : "+") + std::string(p.shown);
   return s.empty() ? "-" : s;
+}
+uint32_t padPrompt(Act a, std::string &before) {
+  before.clear();
+  const PadCombo &c = g_pads[int(a)];
+  uint32_t action = 0;
+  for (const PadName &p : kPad) {
+    if (p.bit == c.last) action = p.action;
+    else if (c.bits & p.bit) before += (before.empty() ? "" : " + ") + std::string(p.shown);
+  }
+  return action;
 }
 
 } // namespace ve::binds
