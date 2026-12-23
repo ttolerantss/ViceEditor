@@ -93,12 +93,24 @@ void registerPauseEntry() {
   d.on_select = onPauseSelect;
   d.icon_kind = VISE_PAUSE_ICON_STOCK;
   d.icon_index = uint32_t(paths::iniInt("PauseIconIndex", 4)); // a stock child's icon; 0..5
-  vise_status_t st = host->register_pause_entry(host->ctx, &d, &g_pauseEntry);
-  if (st == VISE_ERR_NOT_SUPPORTED && d.size == sizeof(d)) { // icon not supported: plain row
-    d.icon_kind = VISE_PAUSE_ICON_DEFAULT;
+  // VISE 0.9.8 lists plugins on a page of its own, "VISE Plugins", unless they ask
+  // for a row on the pause menu itself (VISE_PAUSE_ENTRY_FLAG_TOP_LEVEL). Older
+  // ones refuse the flag and give every plugin a row anyway; so without it next,
+  // which is also the way in when the pause menu has no room for another row.
+  constexpr uint32_t kTopLevel = 1u;
+  vise_status_t st = VISE_ERR_NOT_SUPPORTED;
+  for (uint32_t flags : {kTopLevel, 0u}) {
+    d.flags = flags;
+    d.icon_kind = VISE_PAUSE_ICON_STOCK;
     st = host->register_pause_entry(host->ctx, &d, &g_pauseEntry);
+    if (st == VISE_ERR_NOT_SUPPORTED && d.size == sizeof(d)) { // icon not supported: plain row
+      d.icon_kind = VISE_PAUSE_ICON_DEFAULT;
+      st = host->register_pause_entry(host->ctx, &d, &g_pauseEntry);
+    }
+    if (st == VISE_OK) break;
+    hostLog("gameui: pause entry%s: %s", flags ? " on the menu itself" : "", vise_status_name(st));
   }
-  hostLog("gameui: pause entry %s", st == VISE_OK ? "added" : vise_status_name(st));
+  if (st == VISE_OK) hostLog("gameui: pause entry added%s", d.flags ? " on the menu itself" : "");
 }
 
 } // namespace
