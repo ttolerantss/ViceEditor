@@ -7,6 +7,7 @@
 #include "wheels.h"
 #include "climb.h"
 #include "shots.h"
+#include "tyremarks.h"
 
 #include <algorithm>
 
@@ -53,6 +54,12 @@ struct Actor {
   std::vector<Wheels> wheel;
   struct Smoke { int fx = 0; int tries = 0; ULONGLONG next = 0; };
   Smoke smoke[4];            // vehicles: from each wheel that spins faster than it rolls
+  float touch[4][3] = {};    // vehicles: where each tyre meets the road, on the car's own axes
+  bool touchKnown = false;
+  std::vector<tyremarks::Mark> marks; // vehicles: the rubber it leaves, in order of time
+  bool marksKnown = false;
+  tyremarks::Layer layer;
+  ULONGLONG layerAt = 0;
   bool comesIn = false, goesOut = false; // vehicles: drove into / out of the recorded area on a straight course
   bool shown = false;        // vehicles: placed this tick
   std::vector<climb::Climb> climbs; // peds: getting in and out of vehicles
@@ -920,9 +927,106 @@ void noSmoke(Actor &a) {
   }
 }
 
+// Finds where the tyres meet the road, once, from the car as it stands.
+bool findTouch(Actor &a) {
+  static const char *const kBones[4] = {"wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"};
+  if (a.touchKnown) return true;
+  const float r = wheels::radius(a.handle);
+  if (r <= 0.f) return false;
+  const Vector3 o = game::localToWorld(a.handle, game::vec(0, 0, 0));
+  Vector3 e[3];
+  for (int k = 0; k < 3; ++k)
+    e[k] = game::localToWorld(a.handle, game::vec(k == 0 ? 1.f : 0.f, k == 1 ? 1.f : 0.f, k == 2 ? 1.f : 0.f));
+  for (int i = 0; i < 4; ++i) {
+    const int bone = nat::boneNamed(a.handle, nat::joaat(kBones[i]));
+    if (bone < 0) return false; // a bike, a boat
+    const Vector3 at = nat::bonePosition(a.handle, bone);
+    float *l = a.touch[i];
+    for (int k = 0; k < 3; ++k)
+      l[k] = (e[k].x - o.x) * (at.x - o.x) + (e[k].y - o.y) * (at.y - o.y) + (e[k].z - o.z) * (at.z - o.z);
+    if (!(fabsf(l[0]) < 3.f && fabsf(l[1]) < 8.f && fabsf(l[2]) < 3.f)) return false; // not on this car
+    l[2] -= r;
+  }
+  return a.touchKnown = true;
+}
+
+// Takes the marks off the road again.
+void wipeMarks(Actor &a) {
+  if (a.layer.laid) {
+    Vector3 lo = game::vec(1e9f, 1e9f, 1e9f), hi = game::vec(-1e9f, -1e9f, -1e9f);
+    auto flush = [&] {
+      const Vector3 mid = game::vec((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, (lo.z + hi.z) / 2);
+      const float dx = hi.x - lo.x, dy = hi.y - lo.y, dz = hi.z - lo.z;
+      nat::decalsRemove(mid, 1.f + 0.5f * sqrtf(dx * dx + dy * dy + dz * dz));
+      lo = game::vec(1e9f, 1e9f, 1e9f);
+      hi = game::vec(-1e9f, -1e9f, -1e9f);
+    };
+    for (size_t i = 0; i < a.layer.laid && i < a.marks.size(); ++i) {
+      for (const float *p : {a.marks[i].a, a.marks[i].b}) {
+        lo = game::vec(fminf(lo.x, p[0]), fminf(lo.y, p[1]), fminf(lo.z, p[2]));
+        hi = game::vec(fmaxf(hi.x, p[0]), fmaxf(hi.y, p[1]), fmaxf(hi.z, p[2]));
+      }
+      if (hi.x - lo.x > 20.f || hi.y - lo.y > 20.f) flush(); // along the way it went, not the whole block
+    }
+    if (hi.x >= lo.x) flush();
+  }
+  a.layer = tyremarks::Layer();
+}
+
+// The rubber on the road by t. The game's own wheel mark, drawn as its scripts
+// do: a trail of two points for each piece.
+void layMarks(Actor &a, const Clip &clip, float t) {
+  static const int s_width = paths::iniInt("TyreMarkWidth", 24); // cm; 0 = none
+  if (s_width <= 0 || a.wheel.empty()) return;
+  if (!a.marksKnown) {
+    if (!findTouch(a)) return;
+    a.marksKnown = true;
+    const float r = wheels::radius(a.handle);
+    for (int i = 0; i < 4; ++i)
+      tyremarks::wheel(clip, a.id, a.touch[i], r, i < 2,
+                       [&](float at, float &spin) {
+                         auto it = std::upper_bound(a.wheel.begin(), a.wheel.end(), at,
+                                                    [](float v, const Actor::Wheels &w) { return v < w.t; });
+                         const Actor::Wheels &y = it == a.wheel.end() ? a.wheel.back() : *it;
+                         const Actor::Wheels &x = it == a.wheel.begin() ? y : *(it - 1);
+                         if (fabsf(x.t - at) > 0.3f && fabsf(y.t - at) > 0.3f) return false;
+                         const float k = y.t > x.t ? fminf(1.f, fmaxf(0.f, (at - x.t) / (y.t - x.t))) : 0.f;
+                         spin = lerp(x.spin[i], y.spin[i], k);
+                         return true;
+                       },
+                       a.marks);
+    tyremarks::sort(a.marks);
+    if (!a.marks.empty()) {
+      const tyremarks::Mark &m = a.marks.front();
+      game::log("replay: car %u leaves %zu tyre marks from %.1f s, the first at %.1f %.1f %.2f; tyres at %.2f %.2f %.2f and %.2f %.2f %.2f",
+                a.id, a.marks.size(), m.t, m.a[0], m.a[1], m.a[2], a.touch[0][0], a.touch[0][1], a.touch[0][2], a.touch[3][0],
+                a.touch[3][1], a.touch[3][2]);
+    }
+  }
+  if (a.marks.empty()) return;
+  const ULONGLONG now = GetTickCount64();
+  const float dt = a.layerAt ? float(now - a.layerAt) / 1000.f : 0.f;
+  a.layerAt = now;
+  const size_t laid = a.layer.laid;
+  const tyremarks::Layer::Step s = a.layer.step(a.marks, t, dt, 12); // the game queues 32 points a frame
+  if (s.wipe) {
+    const tyremarks::Layer after = a.layer;
+    a.layer.laid = laid;
+    wipeMarks(a);
+    a.layer = after;
+    return;
+  }
+  for (size_t i = s.first; i < s.last; ++i) {
+    const tyremarks::Mark &m = a.marks[i];
+    nat::skidStart(float(s_width) / 100.f);
+    nat::skidPoint(game::vec(m.a[0], m.a[1], m.a[2]), m.strength);
+    nat::skidPoint(game::vec(m.b[0], m.b[1], m.b[2]), m.strength);
+    nat::skidEnd();
+  }
+}
+
 void smokeWheels(Actor &a, const float *spin, float ground, bool playing) {
   static const bool s_on = paths::iniInt("TyreSmoke", 1) == 1;
-  static const char *const kBones[4] = {"wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"};
   if (!s_on || !playing) return noSmoke(a);
   const uint32_t core = nat::joaat("core");
   if (!nat::fxLoaded(core)) return nat::fxRequest(core); // asked for ahead of the first spin
@@ -940,20 +1044,12 @@ void smokeWheels(Actor &a, const float *spin, float ground, bool playing) {
       if (s.tries >= 5 || GetTickCount64() < s.next) continue;
       ++s.tries;
       s.next = GetTickCount64() + 500;
-      const int bone = nat::boneNamed(a.handle, nat::joaat(kBones[i]));
-      if (bone < 0) continue;
-      // Where the tyre meets the road, on the car's own axes.
-      const Vector3 at = nat::bonePosition(a.handle, bone), o = game::localToWorld(a.handle, game::vec(0, 0, 0));
-      float l[3];
-      for (int k = 0; k < 3; ++k) {
-        const Vector3 e = game::localToWorld(a.handle, game::vec(k == 0 ? 1.f : 0.f, k == 1 ? 1.f : 0.f, k == 2 ? 1.f : 0.f));
-        l[k] = (e.x - o.x) * (at.x - o.x) + (e.y - o.y) * (at.y - o.y) + (e.z - o.z) * (at.z - o.z);
-      }
-      if (!(fabsf(l[0]) < 3.f && fabsf(l[1]) < 8.f && fabsf(l[2]) < 3.f)) continue; // not on this car
-      s.fx = nat::fxOnEntity(core, nat::joaat("wheel_burnout_hard"), a.handle, game::vec(l[0], l[1], l[2] - r), 1.f);
+      if (!findTouch(a)) continue;
+      const float *l = a.touch[i];
+      s.fx = nat::fxOnEntity(core, nat::joaat("wheel_burnout_hard"), a.handle, game::vec(l[0], l[1], l[2]), 1.f);
       static int s_logged = 0;
       if (s_logged++ < 12)
-        game::log("replay: car %u wheel %d slips %.1f m/s, smoke %d at %.2f %.2f %.2f", a.id, i, slip, s.fx, l[0], l[1], l[2] - r);
+        game::log("replay: car %u wheel %d slips %.1f m/s, smoke %d at %.2f %.2f %.2f", a.id, i, slip, s.fx, l[0], l[1], l[2]);
     }
     if (s.fx) {
       s.tries = 0;
@@ -1202,6 +1298,7 @@ void deactivate(Stage &st) {
     a.poseSlot = -1;
     a.inVehicle = false;
     noSmoke(a);
+    wipeMarks(a);
     if (a.spawned && a.kind == EntityKind::Vehicle && (a.damage & 0x00FFFFFFu) && nat::exists(a.handle))
       nat::vehicleFixed(a.handle); // it may play in the next clip too
     a.damage = 0;
@@ -1885,6 +1982,7 @@ void apply(float t, bool playing) {
           spin[i] = playing ? lerp(wa->spin[i], wb->spin[i], wk) : 0.f;
         }
         wheels::setEach(a.handle, angle, spin);
+        layMarks(a, clip, t);
         smokeWheels(a, spin, sqrtf(v.x * v.x + v.y * v.y), playing);
       } else {
         noSmoke(a);

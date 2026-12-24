@@ -268,6 +268,12 @@ inline int fxOnEntity(uint32_t pack, uint32_t fx, Entity e, const Vector3 &offse
 inline bool fxExists(int fx) { return vh::invoke<BOOL>(0x9E1770D5622A500Aull, fx) != 0; }
 inline void fxStop(int fx) { vh::invoke<void>(0xF774ECC4DD68F0C5ull, fx, FALSE); }
 inline void fxEvolve(int fx, uint32_t evo, float v) { vh::invoke<void>(0x4F05327FC98B0C76ull, fx, evo, v, FALSE); }
+// Tyre marks: the game's script trail uses decal 0x1DFEF7EF of its wheel effects
+// (data/effects/vfxwheelinfo). One trail at a time; points 0.1 to 10 m apart.
+inline void skidStart(float width) { vh::invoke<void>(0x08FF8E6019BAF963ull, width); }
+inline void skidPoint(const Vector3 &p, float strength) { vh::invoke<void>(0x4867B623E50FD1C3ull, p, strength); }
+inline void skidEnd() { vh::invoke<void>(0xFBAD8EC050374802ull); }
+inline void decalsRemove(const Vector3 &p, float r) { vh::invoke<void>(0xFD6FD4BF7921A605ull, p, r); }
 inline int boneNamed(Entity e, uint32_t name) { return vh::invoke<int>(0x3893EDB145357016ull, e, name); }
 inline Vector3 bonePosition(Entity e, int bone) { return vh::invoke<Vector3>(0xCB97E35A7D305AF1ull, e, bone); }
 inline bool engineRunning(Entity veh) { return vh::invoke<BOOL>(0xD33613CFE552CF8Aull, veh) != 0; }

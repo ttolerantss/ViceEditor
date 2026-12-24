@@ -35,6 +35,7 @@ const Item kSettings[] = {
     {"ShotsHitPeople", "1", "People can be hit by those shots (1 on, 0 off)"},
     {"FillBones", "1", "Fill in clothes and faces of people the game animated in little detail (1 on, 0 off)"},
     {"TyreSmoke", "1", "Smoke from wheels that spin faster than the car rolls (1 on, 0 off)"},
+    {"TyreMarkWidth", "24", "Tyre marks from sliding wheels: their width in cm (0 = none)"},
     {"BoneSizes", "1", "Play back the recorded sizes of muscles and clothes (1 on, 0 off)"},
     {"StandInPeds", "24", "Most people shown per clip. Lower it if playback is slow"},
     {"StandInVehicles", "32", "Most vehicles shown per clip"},

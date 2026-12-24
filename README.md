@@ -38,7 +38,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - Only the people and vehicles nearest to you are recorded and played back. Traffic farther off can appear late or be missing.
 - Clips recorded before clothes were saved play back with people in other outfits.
 - Lighting tools, explosions, facial animation and tyre marks aren't in yet.
-- Cloth movement, breaking windows, doors and burnout smoke are the newest parts, and still being tested in the game.
+- Cloth movement, breaking windows, doors, burnout smoke and tyre marks are the newest parts, and still being tested in the game.
 
 ## Requirements
 
