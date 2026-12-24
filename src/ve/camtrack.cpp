@@ -353,7 +353,7 @@ void clearLights() {
 
 void drawLights(const ProjectClip &c, float t, const Pose &cam) {
   static const bool s_enabled = paths::iniInt("EditorLights", 0) == 1;
-  if (!s_enabled) return; // off unless EditorLights=1 (see DESIGN.md)
+  if (!s_enabled) return; // off unless EditorLights=1: our stand-in for Photo Studio's lights has crashed the game
   if (gameLights() && !g_lightsOn && c.lights.empty()) return; // nothing to light yet
   if (gameLights() && !lightsUsable()) return;                 // presets still loading
   const int n = gameLights() ? nat::lightPresetCount() : 0;

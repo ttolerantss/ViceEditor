@@ -24,10 +24,9 @@
 #include "ve/sound.h"
 #include "ve/music.h"
 #include "ve/vui.h"
+#include "version.h"
 
 #include <cstdlib>
-
-#define VICEEDITOR_VERSION "0.1.0"
 
 namespace settings {
 void captureDefaults();

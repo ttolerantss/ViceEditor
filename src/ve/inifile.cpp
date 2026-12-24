@@ -30,6 +30,7 @@ const Item kSettings[] = {
     {"EditorCameraSpeed", "0.15", "Camera speed. The editor saves it here when it closes"},
     {"MenuMusic", "1", "Music in the menus, from ViceEditor\\Music (1 on, 0 off)"},
     {"MenuMusicVolume", "40", "Its volume, 0 to 100"},
+    {"CheckForUpdates", "1", "Ask GitHub once per game session if a newer ViceEditor is out, and say so in the main menu (1 on, 0 off)"},
     {"MuteGameInEditor", "1", "Silence the live game while the editor is open (1 on, 0 off)"},
     {"ReplayShots", "1", "Fire recorded shots again on playback (1 on, 0 off)"},
     {"ShotsHitPeople", "1", "People can be hit by those shots (1 on, 0 off)"},

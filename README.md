@@ -123,6 +123,7 @@ KeySave=None            ; off
 - The arrows, Enter and Esc, and the D-pad, A and B, always work the menus.
 - A name it can't read goes back to the default. That, and two actions on the same key, are noted in `SimpleCamera.log` in the `plugins` folder.
 - Delete a line, or the whole file, to get the defaults back.
+- Once per game session, when you first open the editor, it asks GitHub if a newer version is out and says so in the main menu. It downloads nothing. `CheckForUpdates=0` turns this off.
 - After an update, new settings are added and yours are kept. The file as it was is saved as `ViceEditor.ini.bak`.
 
 <details>
@@ -136,8 +137,6 @@ KeySave=None            ; off
 | `CaptureHookAtStart` | `0` | 1 = hook the frame grab at startup instead of at export |
 
 </details>
-
-See [DESIGN.md](DESIGN.md) for how it works.
 
 ## Credits and licences
 

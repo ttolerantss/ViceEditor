@@ -20,6 +20,8 @@
 #include "sound.h"
 #include "thumbs.h"
 #include "timeline.h"
+#include "updates.h"
+#include "version.h"
 #include "film.h"
 #include "music.h"
 #include "vui.h"
@@ -482,6 +484,11 @@ void screenMain() {
   }
   infoPanel(px, by, W() - px - 96.f, 520.f, items[g_focus], body);
   messageLine(px, by + 540.f);
+  const std::string newer = updates::newer();
+  if (!newer.empty()) {
+    text("Update available: " + newer, bx, H() - 204.f, Font::Bold, 24.f, col::Accent);
+    text("You have " VICEEDITOR_VERSION ". Get it from ViceEditor's Releases page on GitHub.", bx, H() - 170.f, Font::Regular, 20.f, col::TextMed);
+  }
   std::vector<std::pair<std::string, std::string>> hints = {{"Select", g("Enter", "A")}, {"Exit ViceEditor", g("Esc", "B")}};
   if (music::any()) {
     hints.push_back({g_musicOn ? "Music Off" : "Music On", g(Act::Music)});
@@ -3115,6 +3122,7 @@ void open() {
   g_saved.menuOpen = g_MenuOpen;
   g_saved.worldScale = g_WorldTimeScale;
   g_CamSpeed = (float)paths::iniFloat("EditorCameraSpeed", 0.15f); // slow and steady for framing shots
+  updates::start();
   g_MenuOpen = true; // the free camera leaves arrows, Q/E, bumpers and triggers to the editor
   refreshClips();
   go(Screen::Main);
