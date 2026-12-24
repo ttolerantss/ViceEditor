@@ -2,6 +2,7 @@
 #include "exporter.h"
 #include "capture.h"
 #include "camdrive.h"
+#include "film.h"
 #include "input.h"
 #include "nat.h"
 #include "paths.h"
@@ -9,6 +10,7 @@
 #include "replay.h"
 #include "session.h"
 #include "sound.h"
+#include "spool.h"
 #include "vui.h"
 
 #include <windows.h>
@@ -287,24 +289,48 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
     for (int i = 0; i < int(p.clips.size()); ++i) clips.push_back(i);
   else
     clips.push_back(o.clip);
-  // Total frames, for the progress bar.
-  int total = 0;
+  const int staged = session::isOpen() ? session::index() : -1;
+  if (staged < 0)
+    for (int i : clips)
+      if (session::open(p, i, nullptr)) break;
+  // How each clip lies on film. Its frames, and the frames it shares with the
+  // next one in a crossfade; those are rendered twice and written once.
+  struct Cut {
+    int clip = 0, frames = 0, cross = 0;
+    std::shared_ptr<const film::Warp> warp;
+    float in = 0, out = 0; // fades
+  };
+  std::vector<Cut> cuts;
+  int total = 0; // to render, for the progress bar
   for (int i : clips) {
-    Clip header;
-    if (!loadClip(p.clips[size_t(i)].path, header, true)) continue;
+    if (!session::clipAt(i)) continue;
     const ProjectClip &pc = p.clips[size_t(i)];
-    float out = pc.out > 0 && pc.out < header.duration() ? pc.out : header.duration();
-    float len = fmaxf(0.f, out - fmaxf(0.f, pc.in)) / fmaxf(0.05f, pc.speed);
-    total += int(len * float(o.fps));
+    Cut c;
+    c.clip = i;
+    c.warp = std::make_shared<film::Warp>(pc, session::startOf(i), session::endOf(i));
+    c.frames = int(c.warp->length() * double(o.fps) + 1e-3);
+    c.in = pc.fadeIn;
+    c.out = pc.fadeOut;
+    if (c.frames < 1) continue;
+    total += c.frames;
+    cuts.push_back(std::move(c));
   }
-  if (total < 1) return failWith("Nothing to export: the clips are empty.");
+  for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+    const float want = p.clips[size_t(cuts[i].clip)].cross;
+    cuts[i].cross = std::min({int(want * float(o.fps) + 0.5f), cuts[i].frames / 2, cuts[i + 1].frames / 2});
+    if (cuts[i].cross > 0) cuts[i].out = cuts[i + 1].in = 0.f; // a crossfade instead of the fades there
+  }
+  if (total < 1) {
+    if (staged < 0) session::close();
+    return failWith("Nothing to export: the clips are empty.");
+  }
 
   Encoder enc;
   bool encoderOpen = false;
   std::vector<float> accum;
   std::vector<uint8_t> frame;
   uint32_t W = 0, H = 0;
-  int done = 0;
+  int done = 0, written = 0; // frames rendered, frames in the file
   bool cancelled = false, failed = false;
   const int sub = o.subframes < 1 ? 1 : o.subframes;
   const int settle = paths::iniInt("ExportSettleFrames", 2); // frames for streaming/TAA to catch up
@@ -322,15 +348,17 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
   // The clips' sound, cut and timed as the frames are.
   auto mixTo = [&](const std::string &wav) {
     std::vector<sound::Segment> parts;
-    for (int i : clips) {
-      if (!session::clipAt(i)) continue;
-      const ProjectClip &pc = p.clips[size_t(i)];
+    for (size_t i = 0; i < cuts.size(); ++i) {
+      const ProjectClip &pc = p.clips[size_t(cuts[i].clip)];
+      const float before = i ? float(cuts[i - 1].cross) / float(o.fps) : 0.f, after = float(cuts[i].cross) / float(o.fps);
       sound::Segment s;
       s.clipPath = pc.path;
-      s.from = session::startOf(i);
-      s.speed = fmaxf(0.05f, pc.speed);
+      s.warp = cuts[i].warp;
       s.volume = pc.volume;
-      s.seconds = double(int((session::endOf(i) - s.from) / s.speed * float(o.fps))) / double(o.fps);
+      s.seconds = double(cuts[i].frames) / double(o.fps);
+      s.overlap = before;
+      s.fadeIn = before > 0.f ? before : cuts[i].in;
+      s.fadeOut = after > 0.f ? after : cuts[i].out;
       parts.push_back(s);
     }
     return sound::mix(parts, wav);
@@ -356,12 +384,61 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
     scriptWait(0);
   };
 
+  // One finished frame into the file.
+  auto emit = [&](const std::vector<uint8_t> &rgba) {
+    if (o.format == Format::PngSequence) {
+      char name[32];
+      snprintf(name, sizeof(name), "_%06d.png", written);
+      if (!writePng(base + name, rgba.data(), W, H)) {
+        if (error) *error = "Couldn't write the PNG (folder full or read-only?).";
+        failed = true;
+      }
+    } else {
+      if (!encoderOpen) {
+        if (o.format != Format::Gif) {
+          audio = paths::sub("Temp") + "\\export.wav";
+          if (!mixTo(audio)) audio.clear();
+        }
+        if (!enc.open(ffmpeg, ffmpegArgs(o, W, H, path, audio))) {
+          if (error) *error = "ffmpeg didn't start.";
+          failed = true;
+          return;
+        }
+        encoderOpen = true;
+      }
+      if (!enc.write(rgba.data(), rgba.size())) {
+        if (error) *error = "ffmpeg stopped (see ViceEditor\\Temp\\ffmpeg.log).";
+        failed = true;
+      }
+    }
+    ++written;
+  };
+  Spool spool(paths::sub("Temp") + "\\crossfade.raw"); // the end of the last clip, waiting for this one
+  auto spoolFailed = [&] {
+    if (error) *error = "Couldn't keep the frames for a crossfade (is the disk full?).";
+    failed = true;
+  };
+  // What waits, as it is: the clip it was to fade into can't be shown.
+  auto flushSpool = [&] {
+    while (spool.left() && !failed && !cancelled) {
+      std::vector<uint8_t> f;
+      if (!spool.blend(f, 1.f)) spoolFailed();
+      else emit(f);
+    }
+  };
+
   // Nothing the user presses moves the camera while frames are rendered.
-  const int staged = session::isOpen() ? session::index() : -1;
   session::setHold(true);
-  for (int ci : clips) {
+  std::string lastPath; // the clip before, and where it ended: a split runs on
+  float lastEnd = -1.f;
+  for (const Cut &cut : cuts) {
     if (cancelled || failed) break;
-    if (!session::open(p, ci, nullptr)) continue;
+    const int ci = cut.clip;
+    if (!session::open(p, ci, nullptr)) {
+      flushSpool();
+      lastPath.clear();
+      continue;
+    }
     const ProjectClip &pc = *session::pclip();
     // Another clip than the one on screen, with no keyframes: it starts behind
     // its player, as in the editor, not where the last clip's camera ended.
@@ -376,25 +453,29 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
       dp.s = pc.look;
       if (!session::gameCamera() && session::defaultCamera(session::start(), dp)) session::setCamera(dp);
     }
-    float t0 = session::start(), t1 = session::end();
-    float speed = fmaxf(0.05f, pc.speed);
-    int frames = int((t1 - t0) / speed * float(o.fps));
-    float clipStep = speed / float(o.fps); // clip seconds per output frame
+    const float t0 = session::start();
+    const int frames = cut.frames, shared = spool.left(); // shared: the first ones, with the last clip
+    const bool runsOn = pc.path == lastPath && fabsf(t0 - lastEnd) < 0.002f && !shared;
+    lastPath = pc.path;
+    lastEnd = session::end();
     // The jump to the clip's start must be over before the first frame is
     // grabbed: it came out smeared from wherever the car and camera were, and
     // clothes and hair were still swinging from it.
-    pace.start(t0);
-    still = true;
-    nat::timeScale(0.5f);
-    for (int k = 0; k < 24 && !cancelled; ++k) step("Rendering");
-    still = false;
+    // The second half of a split has nothing to settle from: it runs on.
+    if (!runsOn) {
+      pace.start(t0);
+      still = true;
+      nat::timeScale(0.5f);
+      for (int k = 0; k < 24 && !cancelled; ++k) step("Rendering");
+      still = false;
+    }
     nat::timeScale(pace::kCrawl);
     pace.game = pace.clip = 0;
     for (int f = 0; f < frames && !cancelled && !failed; ++f) {
       for (int s = 0; s < sub && !cancelled && !failed; ++s) {
         // The shutter is open for half of each frame, as a film camera's is.
         // Spread over all of it, few samples showed as separate ghosts.
-        float t = t0 + (float(f) + 0.5f * float(s) / float(sub)) * clipStep;
+        const float t = float(cut.warp->clipAt((double(f) + 0.5 * double(s) / double(sub)) / double(o.fps)));
         pace.to(t);
         // A gun's flash is gone after a frame: fired while the picture still
         // settled, it was over before the grab.
@@ -434,38 +515,21 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
       }
       if (cancelled || failed) break;
       frame.resize(size_t(W) * H * 4);
-      const float inv = 1.f / float(sub);
+      const float gain = film::fadeGain((double(f) + 0.5) / double(o.fps), double(frames) / double(o.fps), cut.in, cut.out);
+      const float inv = gain / float(sub);
       for (size_t i = 0; i < frame.size(); ++i) frame[i] = uint8_t(fminf(255.f, accum[i] * inv + 0.5f));
 
-      if (o.format == Format::PngSequence) {
-        char name[32];
-        snprintf(name, sizeof(name), "_%06d.png", done);
-        if (!writePng(base + name, frame.data(), W, H)) {
-          if (error) *error = "Couldn't write the PNG (folder full or read-only?).";
-          failed = true;
-        }
+      if (f >= frames - cut.cross) { // held back for the next clip to come in over
+        if (!spool.put(frame)) spoolFailed();
       } else {
-        if (!encoderOpen) {
-          if (o.format != Format::Gif) {
-            audio = paths::sub("Temp") + "\\export.wav";
-            if (!mixTo(audio)) audio.clear();
-          }
-          if (!enc.open(ffmpeg, ffmpegArgs(o, W, H, path, audio))) {
-            if (error) *error = "ffmpeg didn't start.";
-            failed = true;
-            break;
-          }
-          encoderOpen = true;
-        }
-        if (!enc.write(frame.data(), frame.size())) {
-          if (error) *error = "ffmpeg stopped (see ViceEditor\\Temp\\ffmpeg.log).";
-          failed = true;
-        }
+        if (f < shared && !spool.blend(frame, 1.f - (float(f) + 0.5f) / float(shared))) spoolFailed();
+        if (!failed) emit(frame);
       }
       ++done;
     }
     game::log("export: clip %d, %.2f s of game time for %.2f s of clip (a game frame took %.0f ms)", ci, pace.game, pace.clip, pace.wall * 1000.f);
   }
+  flushSpool();
   session::setHold(false);
   replay::holdShots(false);
   if (staged < 0) session::close(); // else the editor still has it open: closing cost a full reload

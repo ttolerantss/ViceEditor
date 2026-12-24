@@ -644,20 +644,24 @@ bool mix(const std::vector<Segment> &segments, const std::string &wavPath) {
   bool any = false;
   double end = 0; // summed in seconds, so rounding never adds up over many clips
   for (const Segment &s : segments) {
-    end += s.seconds;
-    const size_t first = out.size() / 2, last = size_t(end * kRate + 0.5);
+    const double from = std::max(0.0, end - s.overlap);
+    end = from + s.seconds;
+    const size_t first = size_t(from * kRate + 0.5), last = size_t(end * kRate + 0.5);
     if (last <= first) continue;
-    out.resize(last * 2, 0);
+    if (last * 2 > out.size()) out.resize(last * 2, 0);
     auto pcm = s.volume > 0.f ? readWav(fileFor(s.clipPath)) : nullptr;
     if (!pcm) continue;
     any = true;
     const size_t n = last - first;
     for (size_t i = 0; i < n; ++i) {
       float l, r;
-      at(*pcm, (double(s.from) + double(i) / kRate * s.speed) * kRate, l, r);
+      const double film = double(i) / kRate;
+      at(*pcm, (s.warp ? s.warp->clipAt(film) : double(s.from) + film * s.speed) * kRate, l, r);
       float k = s.volume * std::min(1.f, float(std::min(i, n - 1 - i)) / 240.f); // no click at a cut
-      out[(first + i) * 2] = clip16(l * k);
-      out[(first + i) * 2 + 1] = clip16(r * k);
+      k *= film::fadeGain(film, s.seconds, s.fadeIn, s.fadeOut);
+      int16_t *o = &out[(first + i) * 2]; // in a crossfade, on top of the end of the last one
+      o[0] = clip16(o[0] + l * k);
+      o[1] = clip16(o[1] + r * k);
     }
   }
   return any && writeWav(wavPath, out);

@@ -19,6 +19,8 @@ It doesn't capture video. It records what happened: where everyone was, how they
 **Edit**
 - Open **Vice Editor** from the pause menu. The menus are drawn in the game's own style.
 - Name a project, pick your clips, and trim and arrange them on a timeline. Add more clips at any time, and use the same one as often as you like.
+- Split clips, drag them into order, and copy keyframes or a whole look from one to another.
+- Fades from and to black, crossfades, and speed ramps that ease in and out of slow motion. The sound follows.
 - Fly the camera with no distance limit and no collision.
 - Set keyframes with Cut, Linear, Smooth, Ease In, Ease Out or Spline between them.
 - Let the camera look at, follow, chase or ride along with the player, a car or anyone else in the clip.
@@ -32,6 +34,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 ## Known limits
 
 - Built for one version of the game, **1.0.2.1**. On another version, features that depend on it turn themselves off.
+- In the editor, a crossfade holds the last picture of the clip that ends. Exports blend both clips moving.
 - Only the people and vehicles nearest to you are recorded and played back. Traffic farther off can appear late or be missing.
 - Clips recorded before clothes were saved play back with people in other outfits.
 - Lighting tools, explosions, facial animation and tyre marks aren't in yet.
@@ -85,9 +88,14 @@ These are the defaults. Nearly all of them can be changed in [ViceEditor.ini](#s
 | Choose or change a setting | arrows | D-pad |
 | Play / pause | P | X |
 | Scrub | Z / C (Shift for single frames) | LT / RT |
-| Jump to the next stop: keyframe, clip start / end, then the clip beside it | [ and ] (or Home / End) | LT+LB / RT+RB |
+| Jump to the next stop: keyframe, speed point, clip start / end, then the clip beside it | [ and ] (or Home / End) | LT+LB / RT+RB |
 | Undo / redo | Ctrl+Z / Ctrl+Y | |
 | Move the playhead, trim, move a keyframe | drag on the timeline (Edit Camera off); the playhead by its head or anywhere on the track | Clip tab: Set Start / End Here |
+| Split the clip at the playhead | Ctrl+K | Clip tab: Split Here |
+| Copy / paste: the keyframe at the playhead, or with none there, the look | Ctrl+C / Ctrl+V | Camera and Effects tabs |
+| Move a clip | drag it on the project bar | Clip tab: Move Clip Earlier / Later |
+| Zoom the timeline; move along it | wheel over it, or + and -; Shift + wheel | |
+| Drag without catching on marks | hold Shift | |
 | Previous / next keyframe | PgUp / PgDn | |
 | Add or update keyframe | K, or the Camera row | Y |
 | Delete keyframe | Delete, or the Camera row | R3 |

@@ -34,6 +34,9 @@ const Def kDefs[] = {
     {Act::HideCharacter, "KeyHideCharacter", "J", "PadHideCharacter", "None", 1, "Hide / show your character"},
     {Act::GameCamera, "KeyGameCamera", "G", "PadGameCamera", "None", 1, "The camera as it was in the game / free camera"},
     {Act::Save, "KeySave", "O", "PadSave", "None", 1, "Save the project"},
+    {Act::Split, "KeySplit", "Ctrl+K", "PadSplit", "None", 1, "Split the clip at the playhead"},
+    {Act::Copy, "KeyCopy", "Ctrl+C", "PadCopy", "None", 1, "Copy the keyframe at the playhead, or with none there, the look"},
+    {Act::Paste, "KeyPaste", "Ctrl+V", "PadPaste", "None", 1, "Paste what was copied"},
     {Act::Forward, "KeyMoveForward", "W", nullptr, nullptr, 1, "Fly forward"},
     {Act::Back, "KeyMoveBack", "S", nullptr, nullptr, 1, "Fly back"},
     {Act::Left, "KeyMoveLeft", "A", nullptr, nullptr, 1, "Fly left"},
@@ -42,8 +45,8 @@ const Def kDefs[] = {
     {Act::Down, "KeyMoveDown", "Ctrl", nullptr, nullptr, 1, "Fly down"},
     {Act::Fast, "KeyMoveFast", "Shift", nullptr, nullptr, 1, "Held: fly faster"},
     {Act::Slow, "KeyMoveSlow", "Alt", nullptr, nullptr, 1, "Held: fly slower"},
-    {Act::ZoomIn, "KeyZoomIn", "Equals, NumPlus", nullptr, nullptr, 1, "Zoom in"},
-    {Act::ZoomOut, "KeyZoomOut", "Minus, NumMinus", nullptr, nullptr, 1, "Zoom out"},
+    {Act::ZoomIn, "KeyZoomIn", "Equals, NumPlus", nullptr, nullptr, 1, "Zoom the camera in; with Edit Camera off, the timeline"},
+    {Act::ZoomOut, "KeyZoomOut", "Minus, NumMinus", nullptr, nullptr, 1, "Zoom the camera out; with Edit Camera off, the timeline"},
     {Act::CreateProject, "KeyCreateProject", "Space", "PadCreateProject", "X", 2, "Clip selection: create the project"},
     {Act::Delete, "KeyDelete", "Delete", "PadDelete", "X", 2, "Clip and project lists: delete"},
     {Act::Rename, "KeyRename", "R", "PadRename", "Y", 2, "Clip list: rename"},
@@ -156,7 +159,11 @@ bool vkPressed(int vk) {
   if (vk == VK_MENU) return input::keyPressed(VK_LMENU) || input::keyPressed(VK_RMENU);
   return false;
 }
+bool g_flying = false;
+bool offInFlight(int act) { return g_flying && (act == int(Act::Split) || act == int(Act::Copy) || act == int(Act::Paste)); }
+
 bool keyOn(Act a, bool edge) {
+  if (offInFlight(int(a))) return false;
   for (const Key &k : g_keys[int(a)]) {
     if (!(edge ? vkPressed(k.vk) : input::keyDown(k.vk))) continue;
     unsigned held = modsHeld();
@@ -167,9 +174,9 @@ bool keyOn(Act a, bool edge) {
     // A plain key works whatever else is held (Ctrl flies down), but not as part of Ctrl+Z.
     bool taken = false;
     if (held)
-      for (const auto &list : g_keys)
-        for (const Key &o : list)
-          if (o.mods && o.mods == held && o.vk == k.vk) taken = true;
+      for (int i = 0; i < kCount; ++i)
+        for (const Key &o : g_keys[i])
+          if (o.mods && o.mods == held && o.vk == k.vk && !offInFlight(i)) taken = true;
     if (!taken) return true;
   }
   return false;
@@ -293,6 +300,7 @@ void newFrame() {
   g_pad = p.buttons | (p.lt > 0.5f ? 0x10000u : 0u) | (p.rt > 0.5f ? 0x20000u : 0u);
 }
 
+void flying(bool on) { g_flying = on; }
 bool keyPressed(Act a) { return keyOn(a, true); }
 bool keyDown(Act a) { return keyOn(a, false); }
 bool padDown(Act a) { return padOn(a, false); }

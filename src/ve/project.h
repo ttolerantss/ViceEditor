@@ -70,6 +70,8 @@ struct Settings {
 };
 // Blend two settings (numbers lerp, switches and lists take a's until k = 1).
 Settings lerpSettings(const Settings &a, const Settings &b, float k);
+// `look` on the camera of `to`: all but its field of view, roll, focus distance and grid.
+void applyLook(Settings &to, const Settings &look);
 
 struct Keyframe {
   float t = 0;                   // clip time (s)
@@ -114,12 +116,17 @@ struct Light {
 
 uint32_t newClipId();            // never the same twice while the game runs
 
+struct SpeedPoint { float t = 0, speed = 1; }; // clip time (s), playback speed there
+
 struct ProjectClip {
   uint32_t id = newClipId();     // tells copies of one recording apart; not saved, kept by undo
   std::string path;              // .veclip
   std::string name;
   float in = 0, out = -1;        // trim (s); out < 0 = to the end
   float speed = 1.0f;            // playback speed (slow motion < 1)
+  std::vector<SpeedPoint> ramp;  // sorted by t; any: the speed eases from one to the next (film.h)
+  float fadeIn = 0, fadeOut = 0; // from and to black, in seconds of film
+  float cross = 0;               // crossfade into the next clip, in seconds of film; takes the place of its fades there
   std::vector<Keyframe> keys;    // sorted by t
   std::vector<Light> lights;
   Settings look;                 // filter, focus and the rest while there are no keyframes (keyframes have their own)

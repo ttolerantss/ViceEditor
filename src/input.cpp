@@ -80,6 +80,7 @@ int g_dw = 0;
 std::atomic<unsigned> g_blockFlags{0};
 std::atomic<unsigned long long> g_blockAt{0};
 unsigned g_blockNext = 0;              // asked during this frame (script thread)
+unsigned g_blockStanding = 0;          // asked for until further notice
 std::atomic<bool> g_kbHookOn{false};   // keys come from the hook, not the handler
 std::atomic<bool> g_llDown[256];
 std::atomic<int> g_llPress[256];
@@ -138,7 +139,7 @@ DWORD WINAPI PadHook(DWORD slot, PadRead *st) {
   DWORD r = g_larpXInput(slot, st);
   if (!g_padHookCalled.exchange(true)) game::log("input: the runner reads the pad through the patched XInputGetState");
   if (r == ERROR_SUCCESS && st && blocking(kBlockPad)) {
-    WORD keep = st->pad.buttons & (0x0010 | 0x0020); // Start, Back
+    WORD keep = blocking(kBlockMenu) ? 0 : st->pad.buttons & (0x0010 | 0x0020); // Start, Back
     bool any = st->pad.buttons != keep || st->pad.leftTrigger || st->pad.rightTrigger;
     memset(&st->pad, 0, sizeof(st->pad));
     st->pad.buttons = keep;
@@ -291,6 +292,16 @@ LRESULT CALLBACK KeyboardProc(int code, WPARAM wp, LPARAM lp) {
         g_llDown[vk] = false;
       }
       if (down) {
+        // Esc opens the pause menu: kept back while the editor is up, but not
+        // our own Esc that closes that menu, or Alt+Esc and Ctrl+Esc. Its
+        // repeats stay kept back when that very press closed the editor.
+        const bool menuKey = vk == VK_ESCAPE && !(k->flags & (LLKHF_INJECTED | LLKHF_ALTDOWN)) &&
+                             !g_llDown[VK_LCONTROL].load() && !g_llDown[VK_RCONTROL].load() &&
+                             (blocking(kBlockMenu) || g_keySwallowed[vk].load());
+        if (menuKey && !g_keyPassedHeld[vk].load()) {
+          g_keySwallowed[vk] = true;
+          return 1;
+        }
         if (g_keyPassedHeld[vk].load()) {
           // held since before the block: its repeats and release stay the game's
         } else if (!(k->flags & LLKHF_INJECTED) && !passKey(vk, k->flags) && blocking(kBlockKeys)) {
@@ -401,7 +412,7 @@ void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL, BOOL isUp) {
 void beginFrame() {
   ensureThread(); // heartbeat; restarts the hook thread after a long pause
   // Hand last frame's block requests to the hooks (renewed every frame).
-  g_blockFlags = g_blockNext;
+  g_blockFlags = g_blockNext | g_blockStanding;
   g_blockAt = GetTickCount64();
   g_blockNext = 0;
   // Keys: from the keyboard hook when it runs, else ViceHook's handler. Never
@@ -476,6 +487,15 @@ bool mouseHookAlive() { return g_alive.load(); }
 bool reshadeOverlayOpen() { return g_overlayOpen.load(); }
 void setReShadeOverlayOpen(bool open) { g_overlayOpen = open; }
 void blockGame(unsigned what) { g_blockNext |= what; }
+void setStandingBlock(unsigned what) {
+  g_blockStanding = what;
+  g_blockFlags = g_blockNext | what; // now, not from the next frame
+  g_blockAt = GetTickCount64();
+}
+void keepAlive() {
+  ensureThread();
+  g_blockAt = GetTickCount64();
+}
 
 void shutdown() { rs::shutdown(); }
 

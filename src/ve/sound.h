@@ -9,6 +9,9 @@
 // It is the sound as heard where the player was: it doesn't move with the
 // editor's camera. Slow motion lowers its pitch.
 #pragma once
+#include "film.h"
+
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -36,6 +39,9 @@ struct Segment {
   std::string clipPath;
   float from = 0, speed = 1, volume = 1;
   double seconds = 0; // of output
+  std::shared_ptr<const film::Warp> warp; // with a speed ramp: instead of from and speed
+  double overlap = 0;                     // starts this long before the last one ends (a crossfade)
+  float fadeIn = 0, fadeOut = 0;          // seconds of output
 };
 // The segments one after the other as one .wav. False when none has sound (or on a write error).
 bool mix(const std::vector<Segment> &segments, const std::string &wavPath);

@@ -19,6 +19,7 @@
 #include "sound.h"
 #include "thumbs.h"
 #include "timeline.h"
+#include "film.h"
 #include "music.h"
 #include "vui.h"
 #include "world.h"
@@ -746,6 +747,7 @@ std::string g_loadingName; // the clip being placed, shown over the loading bar
 
 // Loading: the bar runs along the bottom of the page, the clip's name just above it.
 void progressLoading(float k) {
+  input::keepAlive(); // Esc still can't reach the pause menu
   vui::beginFrame();
   backdrop();
   header("Loading", "Placing the scene...");
@@ -848,6 +850,42 @@ int nextPlayable(int from, int dir) {
   for (int i = from + dir; i >= 0 && i < int(g_project.clips.size()); i += dir)
     if (session::clipAt(i)) return i;
   return -1;
+}
+
+const float kMinClip = 0.1f; // seconds a trim leaves at least
+
+// ---- The project on film ----
+film::Warp warpOf(int i) { return film::Warp(g_project.clips[size_t(i)], session::startOf(i), session::endOf(i)); }
+double filmLength(int i) { return session::clipAt(i) ? warpOf(i).length() : 0.0; }
+// The crossfade from clip i into the next one that can be shown, in seconds of film.
+float crossAfter(int i) {
+  const float want = g_project.clips[size_t(i)].cross;
+  const int next = want > 0.f ? nextPlayable(i, +1) : -1;
+  return next < 0 ? 0.f : film::crossLength(want, filmLength(i), filmLength(next));
+}
+// The fades that show: a crossfade takes their place at its end of the clip.
+void fadesOf(int i, float &in, float &out) {
+  const int prev = nextPlayable(i, -1);
+  in = prev >= 0 && crossAfter(prev) > 0.f ? 0.f : g_project.clips[size_t(i)].fadeIn;
+  out = crossAfter(i) > 0.f ? 0.f : g_project.clips[size_t(i)].fadeOut;
+}
+// Where each clip starts, how long it is, and how much of its end the next one shares.
+struct Piece { double at = 0, len = 0; float cross = 0; };
+std::vector<Piece> layout(double &total) {
+  std::vector<Piece> list(g_project.clips.size());
+  for (size_t i = 0; i < list.size(); ++i) list[i].len = filmLength(int(i));
+  double at = 0;
+  total = 0;
+  for (size_t i = 0; i < list.size(); ++i) {
+    list[i].at = at;
+    if (list[i].len <= 0.0) continue; // couldn't be read
+    size_t next = i + 1;
+    while (next < list.size() && list[next].len <= 0.0) ++next;
+    if (next < list.size()) list[i].cross = film::crossLength(g_project.clips[i].cross, list[i].len, list[next].len);
+    total = at + list[i].len;
+    at = total - list[i].cross;
+  }
+  return list;
 }
 
 // Move the timeline into another clip of the staged project (instant), at
@@ -971,6 +1009,7 @@ void openProject(Project p) {
 
 // Puts clips in after the one being edited and goes to the first of them. A
 // recording that is in the project already is there at once; others load.
+Settings &settingsHere();
 bool insertClips(const std::vector<ProjectClip> &add) {
   const int i = session::index();
   saveUndo("");
@@ -983,6 +1022,143 @@ bool insertClips(const std::vector<ProjectClip> &add) {
   stageClip(i);
   say("That clip couldn't be placed, so nothing was added.", 4.f);
   return false;
+}
+
+// Shows a clip that is staged, at a moment of it, with its own camera.
+void resumeAt(int index, float t) {
+  if (!stageClip(index)) return;
+  g_t = clampf(t, session::first(), session::clip()->duration());
+  placeCamera();
+}
+
+// Takes the clip at `from` out and puts it back in as number `to`.
+void moveClip(int from, int to) {
+  const int n = int(g_project.clips.size());
+  if (from == to || from < 0 || to < 0 || from >= n || to >= n) return;
+  saveUndo("");
+  keepView();
+  const uint32_t shown = session::pclip()->id;
+  auto at = g_project.clips.begin();
+  if (from < to) std::rotate(at + from, at + from + 1, at + to + 1);
+  else std::rotate(at + to, at + from, at + from + 1);
+  int index = 0;
+  while (g_project.clips[size_t(index)].id != shown) ++index;
+  resumeAt(index, g_t);
+}
+
+// Cuts the clip in two at the playhead. Both halves keep every keyframe and
+// speed point, so the camera and the speed run through the cut unchanged, and
+// either half can be trimmed back out.
+void splitHere() {
+  const int i = session::index();
+  if (g_t < session::start() + kMinClip || g_t > session::end() - kMinClip) {
+    say("Move the playhead inside the clip to split it there.");
+    return;
+  }
+  saveUndo("");
+  keepView();
+  ProjectClip second = g_project.clips[size_t(i)];
+  second.id = newClipId();
+  second.in = g_t;
+  second.fadeIn = 0.f;
+  ProjectClip &first = g_project.clips[size_t(i)];
+  first.out = g_t;
+  first.fadeOut = first.cross = 0.f;
+  g_project.clips.insert(g_project.clips.begin() + i + 1, second);
+  resumeAt(i + 1, g_t);
+  say("Clip split. This is the second part.");
+}
+
+// ---- Copy and paste ----
+struct Board {
+  enum Kind { Empty, Keys, Look } kind = Empty;
+  std::vector<Keyframe> keys; // times from the first one
+  std::string from;           // the recording they were made on
+  Settings look;
+} g_board;
+
+void copyKeys(bool all) {
+  const ProjectClip *pc = session::pclip();
+  if (!pc) return;
+  const int here = keyAt(*pc, g_t, 0.04f);
+  if (all ? pc->keys.empty() : here < 0) { say(all ? "This clip has no keyframes." : "No keyframe here to copy."); return; }
+  g_board = Board{};
+  g_board.kind = Board::Keys;
+  g_board.from = pc->path;
+  if (all) g_board.keys = pc->keys;
+  else g_board.keys.push_back(pc->keys[size_t(here)]);
+  const float first = g_board.keys.front().t;
+  for (Keyframe &k : g_board.keys) k.t -= first;
+  say(all && pc->keys.size() > 1 ? std::to_string(pc->keys.size()) + " keyframes copied." : "Keyframe copied.", 1.5f);
+}
+void pasteKeys() {
+  ProjectClip *pc = session::pclip();
+  if (!pc) return;
+  if (g_board.kind != Board::Keys) { say("No keyframes copied yet."); return; }
+  saveUndo("");
+  const float dur = session::clip()->duration();
+  int in = 0, late = 0;
+  bool retargeted = false;
+  for (Keyframe k : g_board.keys) {
+    k.t += g_t;
+    if (k.t > dur + 1e-3f) { ++late; continue; }
+    if (k.target >= 0 && g_board.from != pc->path) { // people and cars have other numbers in every recording
+      k.target = -1;
+      retargeted = retargeted || k.mode != CamMode::Free;
+    }
+    for (int old; (old = keyAt(*pc, k.t, 0.04f)) >= 0;) pc->keys.erase(pc->keys.begin() + old);
+    pc->keys.push_back(k);
+    ++in;
+  }
+  sortKeys(*pc);
+  session::setGameCamera(false);
+  placeCamera();
+  g_rollOf = nullptr;
+  std::string m = in == 1 ? "Keyframe pasted." : std::to_string(in) + " keyframes pasted.";
+  if (late) m += " " + std::to_string(late) + " didn't fit before the clip's end.";
+  if (retargeted) m += " They follow the player here.";
+  say(m, late || retargeted ? 4.f : 1.5f);
+}
+
+void copyLook() {
+  g_board = Board{};
+  g_board.kind = Board::Look;
+  g_board.look = settingsHere();
+  say("Look copied.", 1.5f);
+}
+void pasteLook(bool everyClip) {
+  if (g_board.kind != Board::Look) { say("No look copied yet."); return; }
+  saveUndo("");
+  for (ProjectClip &c : g_project.clips) {
+    if (!everyClip && c.id != session::pclip()->id) continue;
+    applyLook(c.look, g_board.look);
+    for (Keyframe &k : c.keys) applyLook(k.s, g_board.look);
+  }
+  say(everyClip ? "Look pasted to every clip." : "Look pasted to this clip.", 1.5f);
+}
+
+// ---- Speed ramp ----
+// With speed points, the slider sets the one at the playhead, or adds one.
+void setSpeedHere(float v) {
+  ProjectClip &pc = *session::pclip();
+  if (pc.ramp.empty()) { pc.speed = v; return; }
+  const int i = film::speedPointAt(pc, g_t);
+  if (i >= 0) { pc.ramp[size_t(i)].speed = v; return; }
+  pc.ramp.push_back({g_t, v});
+  film::sortSpeedPoints(pc);
+}
+void toggleSpeedPoint() {
+  ProjectClip &pc = *session::pclip();
+  const int i = film::speedPointAt(pc, g_t);
+  if (i < 0) {
+    pc.ramp.push_back({g_t, film::speedAt(pc, g_t)});
+    film::sortSpeedPoints(pc);
+    say(pc.ramp.size() == 1 ? "Speed point added. Move the playhead and change the speed for the next one." : "Speed point added.", 3.f);
+    return;
+  }
+  if (pc.ramp.size() == 1) pc.speed = pc.ramp[0].speed; // the last one: its speed stays
+  pc.ramp.erase(pc.ramp.begin() + i);
+  say("Speed point removed.", 1.5f);
 }
 
 // Add Clips, from inside a project. The scene stays placed behind the menu.
@@ -1008,7 +1184,7 @@ Keyframe *keyHere() {
   int i = keyAt(*pc, g_t, 0.04f);
   return i >= 0 ? &pc->keys[size_t(i)] : nullptr;
 }
-Settings &settingsHere() {
+Settings &settingsHere() { // the keyframe's at the playhead, else the clip's own
   if (Keyframe *k = keyHere()) return k->s;
   return lookHere();
 }
@@ -1043,7 +1219,6 @@ std::string num(float v, const char *fmt) {
 }
 
 // Trimming. The recording itself is never cut, so either end can be moved back out.
-const float kMinClip = 0.1f;
 void trimStart(ProjectClip &pc, float t) {
   float last = session::end() - kMinClip;
   pc.in = clampf(t, 0.f, fmaxf(0.f, last));
@@ -1211,6 +1386,23 @@ std::vector<Row> rowsFor(int tab) {
     }
     // Mode, target, transition and the keyframe rows first, then the lens.
     std::rotate(rows.begin() + std::ptrdiff_t(cameraRows), rows.end() - 5, rows.end());
+    {
+      Row r;
+      r.noUndo = true; // each saves its own
+      r.label = "Copy Keyframe";
+      r.desc = "Copy the keyframe at the playhead, camera and look (" + binds::keyLabel(Act::Copy) + ").";
+      r.activate = [] { copyKeys(false); };
+      rows.push_back(r);
+      r.label = "Copy All Keyframes";
+      r.desc = "Copy the whole camera move, to use it again here or on another clip.";
+      r.activate = [] { copyKeys(true); };
+      rows.push_back(r);
+      r.label = "Paste Keyframes";
+      r.desc = "Put them in from the playhead on (" + binds::keyLabel(Act::Paste) + "). Free ones keep their place in the world.";
+      r.value = [] { return g_board.kind == Board::Keys ? std::to_string(g_board.keys.size()) : std::string("None Copied"); };
+      r.activate = pasteKeys;
+      rows.push_back(r);
+    }
     break;
   }
   case 1: { // EFFECTS
@@ -1247,6 +1439,23 @@ std::vector<Row> rowsFor(int tab) {
       }));
     }
     rows.push_back(toggleRow("Mirror", "Flip the image horizontally.", &s.mirror));
+    {
+      Row r;
+      r.noUndo = true;
+      r.label = "Copy Look";
+      r.desc = "Copy the effects here, with the depth of field, shutter and shake. Not the view, focus distance or weather.";
+      r.activate = copyLook;
+      rows.push_back(r);
+      r.label = "Paste Look";
+      r.desc = "Give this clip, and all its keyframes, the look you copied.";
+      r.value = [] { return std::string(g_board.kind == Board::Look ? "" : "None Copied"); };
+      r.activate = [] { pasteLook(false); };
+      rows.push_back(r);
+      r.label = "Paste Look to All Clips";
+      r.desc = "Give every clip of the project the look you copied.";
+      r.activate = [] { pasteLook(true); };
+      rows.push_back(r);
+    }
     break;
   }
   case 2: { // LIGHTING: Photo Studio's Lighting rows (docs/camera-replay/photo-studio-lights.md section 5)
@@ -1577,6 +1786,14 @@ std::vector<Row> rowsFor(int tab) {
     }
     {
       Row r;
+      r.label = "Split Here";
+      r.desc = "Cut the clip in two at the playhead (" + binds::keyLabel(Act::Split) + "). The camera and speed carry on through the cut.";
+      r.activate = splitHere;
+      r.noUndo = true;
+      rows.push_back(r);
+    }
+    {
+      Row r;
       r.label = "Set Start Here";
       r.desc = "Trim the clip so it starts at the playhead. Or drag the handles on the timeline.";
       r.value = [pc] { return fmtTime(pc->in); };
@@ -1605,8 +1822,42 @@ std::vector<Row> rowsFor(int tab) {
       };
       rows.push_back(r);
     }
-    rows.push_back(sliderRow("Playback Speed", "Slow motion below 100%.", &pc->speed, 0.05f, 2.f, 0.05f,
-                          [pc] { return pct(pc->speed); }));
+    {
+      Row r;
+      r.label = "Playback Speed";
+      r.desc = pc->ramp.empty() ? "Slow motion below 100%." : "The speed at the playhead. Changing it between speed points adds one there.";
+      r.value = [pc] { return pct(film::speedAt(*pc, g_t)); };
+      r.slider = [pc] { return (film::speedAt(*pc, g_t) - film::kSlowest) / (film::kFastest - film::kSlowest); };
+      r.adjust = [pc](int d) { setSpeedHere(film::legal(roundf(film::speedAt(*pc, g_t) * 20.f + float(d)) / 20.f)); };
+      r.set = [](float k) { setSpeedHere(film::legal(roundf((film::kSlowest + k * (film::kFastest - film::kSlowest)) * 20.f) / 20.f)); };
+      rows.push_back(r);
+    }
+    {
+      Row r;
+      const bool here = film::speedPointAt(*pc, g_t) >= 0;
+      r.label = here ? "Remove Speed Point" : "Add Speed Point";
+      r.desc = "Speed ramps: the speed eases from each point to the next. Yellow marks along the bottom of the timeline.";
+      r.value = [pc] { return pc->ramp.empty() ? std::string("None") : std::to_string(pc->ramp.size()); };
+      r.activate = toggleSpeedPoint;
+      rows.push_back(r);
+      if (!pc->ramp.empty()) {
+        r.label = "Remove Speed Ramp";
+        r.desc = "Play the whole clip at one speed again.";
+        r.value = nullptr;
+        r.activate = [pc] { pc->ramp.clear(); };
+        rows.push_back(r);
+      }
+    }
+    {
+      auto fadeRow = [&rows](const char *label, const char *desc, float *v, float most) {
+        rows.push_back(sliderRow(label, desc, v, 0.f, most, 0.25f, [v] { return *v <= 0.f ? std::string("Off") : num(*v, "%.2f s"); }));
+      };
+      fadeRow("Fade In", "Start from black. The sound comes up with the picture.", &pc->fadeIn, 5.f);
+      fadeRow("Fade Out", "End in black. The sound goes down with the picture.", &pc->fadeOut, 5.f);
+      if (nextPlayable(session::index(), +1) >= 0)
+        fadeRow("Crossfade to Next", "Blend into the next clip, instead of the fades there. Here the end holds still; exports blend both moving.",
+                &pc->cross, 3.f);
+    }
     if (sound::has(pc->path)) {
       rows.push_back(sliderRow("Sound Volume", "The game's sound, recorded with the clip. It plays here and in exports.", &pc->volume,
                                0.f, 1.f, 0.05f, [pc] { return pct(pc->volume); }));
@@ -1658,16 +1909,15 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = "Move Clip Earlier";
-      r.desc = "Swap this clip with the one before it.";
+      r.desc = "Swap this clip with the one before it. Or drag it on the project bar.";
       r.activate = [] {
-        int i = session::index();
-        if (i <= 0) return;
-        saveUndo("");
-        keepView();
-        std::swap(g_project.clips[size_t(i)], g_project.clips[size_t(i - 1)]);
-        stageClip(i - 1);
+        moveClip(session::index(), session::index() - 1);
       };
       r.noUndo = true;
+      rows.push_back(r);
+      r.label = "Move Clip Later";
+      r.desc = "Swap this clip with the one after it.";
+      r.activate = [] { moveClip(session::index(), session::index() + 1); };
       rows.push_back(r);
     }
     {
@@ -1792,8 +2042,16 @@ void drawGuides(const Settings &s) {
     }
 }
 
-// The project timeline: every clip end to end (trimmed, at its playback
-// speed), the clip being edited lit, a playhead over the whole film.
+// The project timeline: every clip end to end (trimmed, at its playback speed,
+// crossfades overlapping), the clip being edited lit, a playhead over the film.
+enum class Drag { None, Slider, Playhead, Start, End, Key, Speed, Strip, Clip };
+Drag g_drag = Drag::None;
+int g_dragItem = 0;      // row, keyframe, speed point or clip
+float g_dragFrom = 0;    // where it was pressed
+bool g_dragging = false; // moved far enough to count
+bool g_dragSaved = false; // its undo step is saved
+float g_dragT = 0;        // the playhead then, to snap to
+
 const float kStripH = 26.f;
 // The playhead: a line down the track, with a head above it to take hold of.
 void drawPlayhead(float x, float y, float h, bool hot) {
@@ -1806,57 +2064,67 @@ void drawPlayhead(float x, float y, float h, bool hot) {
   rect(x - 1.5f, y, 3.f, h, col::Focus);
 }
 bool overStrip();
+int stripGap(); // where a dragged clip would go in, or -1
 void drawProjectStrip(float x, float y, float w) {
-  int n = int(g_project.clips.size());
-  if (n < 1) return;
-  std::vector<float> len(size_t(n), 0.f);
-  float total = 0.f, before = 0.f;
-  for (int i = 0; i < n; ++i) {
-    float sp = fmaxf(0.05f, g_project.clips[size_t(i)].speed);
-    len[size_t(i)] = fmaxf(0.f, session::endOf(i) - session::startOf(i)) / sp;
-    if (i < session::index()) before += len[size_t(i)];
-    total += len[size_t(i)];
-  }
-  if (total <= 0.f) return;
+  double total = 0;
+  const std::vector<Piece> list = layout(total);
+  const int n = int(list.size()), now = session::index();
+  if (total <= 0.0) return;
   const float h = kStripH, gap = 4.f;
   panel(x - 16.f, y - 34.f, w + 32.f, h + 46.f, 0.9f);
   text("Project", x, y - 28.f, Font::Condensed, 20.f, col::TextMed);
-  float now = before + clampf(g_t - session::start(), 0.f, session::end() - session::start()) / fmaxf(0.05f, session::pclip()->speed);
-  text(fmtTime(now) + " / " + fmtTime(total), x + w, y - 28.f, Font::Mono, 20.f, col::TextMed, Right);
-  float cx = x;
+  const double at = list[size_t(now)].at + warpOf(now).filmAt(g_t);
+  text(fmtTime(float(at)) + " / " + fmtTime(float(total)), x + w, y - 28.f, Font::Mono, 20.f, col::TextMed, Right);
+  auto px = [&](double film) { return x + w * float(film / total); };
+  const int gapAt = stripGap();
+  const uint32_t mark = withAlpha(col::Text, 0.75f);
   for (int i = 0; i < n; ++i) {
-    float sw = w * len[size_t(i)] / total;
-    bool on = i == session::index();
-    float bw = fmaxf(2.f, sw - gap);
-    rect(cx, y, bw, h, on ? withAlpha(col::Accent, 0.85f) : withAlpha(col::Text, 0.22f), 2.f);
+    const Piece &p = list[size_t(i)];
+    if (p.len <= 0.0) continue;
+    const float cx = px(p.at), bw = fmaxf(2.f, px(p.at + p.len - p.cross) - cx - gap);
+    const bool on = i == now, lifted = gapAt >= 0 && i == g_dragItem;
+    rect(cx, y, bw, h, on ? withAlpha(col::Accent, lifted ? 0.35f : 0.85f) : withAlpha(col::Text, lifted ? 0.1f : 0.22f), 2.f);
     std::string label = std::to_string(i + 1) + "  " + g_project.clips[size_t(i)].name;
     if (bw > 40.f)
       text(fit(label, Font::Condensed, 18.f, bw - 12.f), cx + 6.f, y + 3.f, Font::Condensed, 18.f,
            on ? col::Text : col::TextMed);
-    cx += sw;
+    float in = 0, out = 0;
+    fadesOf(i, in, out);
+    if (in > 0.f) line(cx, y + h, fminf(cx + bw, px(p.at + in)), y, mark);
+    if (out > 0.f) line(fmaxf(cx, px(p.at + p.len - out) - gap), y, cx + bw, y + h, mark);
+    if (p.cross > 0.f) { // over the start of the next one
+      const float a = px(p.at + p.len - p.cross), b = px(p.at + p.len);
+      rect(a, y, b - a, h, withAlpha(col::Accent, 0.35f), 2.f);
+      line(a, y, b, y + h, mark);
+      line(a, y + h, b, y, mark);
+    }
   }
-  float px = x + w * now / total;
-  drawPlayhead(px, y, h + 4.f, overStrip());
+  if (gapAt >= 0) { // a clip being moved: where it goes in, and the clip under the pointer
+    const float gx = gapAt < n ? px(list[size_t(gapAt)].at) - gap * 0.5f : x + w;
+    rect(gx - 2.f, y - 4.f, 4.f, h + 8.f, col::Warning, 2.f);
+    const std::string name = fit(g_project.clips[size_t(g_dragItem)].name, Font::Condensed, 18.f, 220.f);
+    const float tw = measure(name, Font::Condensed, 18.f) + 20.f;
+    rect(g_ptr.x + 14.f, y - 34.f, tw, 26.f, col::Accent, 3.f);
+    text(name, g_ptr.x + 24.f, y - 32.f, Font::Condensed, 18.f, col::Ink);
+  } else {
+    drawPlayhead(px(at), y, h + 4.f, overStrip());
+  }
 }
 
 // The place on the project strip at k (0..1): which clip, and the time in it.
-bool stripAt(float k, int &index, float &t) {
-  int n = int(g_project.clips.size());
-  float total = 0.f;
-  auto length = [](int i) {
-    return fmaxf(0.f, session::endOf(i) - session::startOf(i)) / fmaxf(0.05f, g_project.clips[size_t(i)].speed);
-  };
-  for (int i = 0; i < n; ++i) total += length(i);
-  float at = clampf(k, 0.f, 1.f) * total;
+// Within `reach` (also 0..1) of a clip's start, that start.
+bool stripAt(float k, int &index, float &t, float reach = 0.f) {
+  double total = 0;
+  const std::vector<Piece> list = layout(total);
+  const double film = double(clampf(k, 0.f, 1.f)) * total;
   index = -1;
-  for (int i = 0; i < n; ++i) {
-    float len = length(i);
-    if (len <= 0.f) continue; // couldn't be read
-    index = i;
-    t = session::startOf(i) + fminf(at, len) * fmaxf(0.05f, g_project.clips[size_t(i)].speed);
-    if (at <= len) break;
-    at -= len;
+  double at = film;
+  for (size_t i = 0; i < list.size(); ++i) {
+    if (list[i].len <= 0.0) continue; // couldn't be read
+    if (index < 0 || film >= list[i].at) index = int(i), at = film;
+    if (fabs(film - list[i].at) <= double(reach) * total) { index = int(i); at = list[i].at; }
   }
+  if (index >= 0) t = float(warpOf(index).clipAt(at - list[size_t(index)].at));
   return index >= 0;
 }
 
@@ -1875,29 +2143,77 @@ int visibleRows() {
 int g_rowScroll = 0;
 float g_tabEdges[10] = {};                                       // as last drawn
 
-enum class Drag { None, Slider, Playhead, Start, End, Key, Strip };
-Drag g_drag = Drag::None;
-int g_dragItem = 0;      // row or keyframe
-float g_dragFrom = 0;    // where it was pressed
-bool g_dragging = false; // moved far enough to count
-bool g_dragSaved = false; // its undo step is saved
+
+// The part of the clip the timeline shows: all of it when another clip opens.
+timeline::View g_view;
+uint32_t g_viewOf = 0;
+float g_viewT = 0; // the playhead last frame: the view goes after it when it moves
+timeline::Track track(float dur) {
+  if (const ProjectClip *pc = session::pclip(); pc && pc->id != g_viewOf) {
+    g_viewOf = pc->id;
+    g_view = {};
+  }
+  g_view.clamp(dur);
+  return {kLineX, lineY(), lineW(), kLineH, g_view.from, g_view.length(dur)};
+}
+
+std::vector<float> keyTimes(const ProjectClip &pc) {
+  std::vector<float> t;
+  for (const Keyframe &k : pc.keys) t.push_back(k.t);
+  return t;
+}
+std::vector<float> speedTimes(const ProjectClip &pc) {
+  std::vector<float> t;
+  for (const SpeedPoint &r : pc.ramp) t.push_back(r.t);
+  return t;
+}
 
 // What a press on the timeline would take hold of.
-Drag timelineAt(const ProjectClip &pc, float dur, int &key) {
+Drag timelineAt(const ProjectClip &pc, float dur, int &item) {
   if (!g_ptr.on || !g_ptr.seen) return Drag::None;
   using timeline::Part;
-  switch (timeline::partAt(pc.keys, session::start(), session::end(), dur, kLineX, lineY(), lineW(), kLineH, g_ptr.x, g_ptr.y, key)) {
+  switch (timeline::partAt(keyTimes(pc), speedTimes(pc), session::start(), session::end(), track(dur), g_ptr.x, g_ptr.y, item)) {
   case Part::Playhead: return Drag::Playhead;
   case Part::Start: return Drag::Start;
   case Part::End: return Drag::End;
   case Part::Key: return Drag::Key;
+  case Part::Speed: return Drag::Speed;
   default: return Drag::None;
   }
 }
-// The project strip, its playhead's head included.
+// The space over the project strip belongs to its playhead, the strip to its clips.
 bool overStrip() {
   if (g_drag != Drag::None) return g_drag == Drag::Strip;
-  return g_project.clips.size() > 1 && over(kLineX - 10.f, lineY() - 110.f, lineW() + 20.f, kStripH + 18.f);
+  return g_project.clips.size() > 1 && over(kLineX - 10.f, lineY() - 114.f, lineW() + 20.f, 18.f);
+}
+int stripClip() { // the clip on the strip under the pointer, or -1
+  if (g_project.clips.size() < 2 || !over(kLineX, lineY() - 96.f, lineW(), kStripH + 4.f)) return -1;
+  int i = -1;
+  float t = 0;
+  return stripAt((g_ptr.x - kLineX) / lineW(), i, t) ? i : -1;
+}
+int stripGap() {
+  if (g_drag != Drag::Clip || !g_dragging) return -1;
+  double total = 0;
+  const std::vector<Piece> list = layout(total);
+  int gap = 0;
+  for (size_t i = 0; i < list.size(); ++i)
+    if (kLineX + lineW() * float((list[i].at + (list[i].len - list[i].cross) * 0.5) / total) < g_ptr.x) gap = int(i) + 1;
+  return gap;
+}
+// The button let go over the strip: the clip goes there, or a click opens it.
+void dropClip() {
+  const int gap = stripGap();
+  if (gap >= 0) {
+    moveClip(g_dragItem, gap > g_dragItem ? gap - 1 : gap);
+    return;
+  }
+  int i = -1;
+  float t = 0;
+  if (!stripAt((g_ptr.x - kLineX) / lineW(), i, t)) return;
+  g_playing = false;
+  if (i != session::index()) keepView();
+  resumeAt(i, t);
 }
 
 void drawPointer() {
@@ -1909,45 +2225,172 @@ void drawPointer() {
   }
 }
 
+// Seconds between the ruler's marks: the first round step at least 90 px wide.
+float rulerStep(const timeline::Track &k) {
+  for (float s : {0.1f, 0.2f, 0.5f, 1.f, 2.f, 5.f, 10.f, 15.f, 30.f, 60.f, 120.f, 300.f})
+    if (k.w * s / k.span >= 90.f) return s;
+  return 600.f;
+}
+
 void drawTimeline() {
   const Clip *c = session::clip();
   ProjectClip *pc = session::pclip();
   if (!c || !pc) return;
-  float x = kLineX, y = lineY(), w = lineW(), h = kLineH;
+  const float x = kLineX, y = lineY(), w = lineW(), h = kLineH;
   if (g_project.clips.size() > 1) drawProjectStrip(x, y - 44.f - 52.f, w);
   panel(x - 16.f, y - 44.f, w + 32.f, h + 64.f, 0.9f);
-  float dur = fmaxf(0.01f, c->duration());
+  const float dur = fmaxf(0.01f, c->duration());
+  const timeline::Track k = track(dur);
   // Header: clip name, time.
   text(fit(pc->name, Font::Condensed, 22.f, w * 0.33f), x, y - 34.f, Font::Condensed, 22.f, col::Text);
   text(fmtTime(g_t) + " / " + fmtTime(dur), x + w, y - 34.f, Font::Mono, 22.f, col::Text, Right);
+  if (pc->in > 0.f || pc->out > 0.f)
+    text("Kept " + fmtTime(session::start()) + " - " + fmtTime(session::end()), x + w * 0.5f + 120.f, y - 33.f,
+         Font::Condensed, 20.f, col::TextMed, Right);
+  if (g_view.zoomed(dur)) text("Zoom " + num(dur / k.span, "%.1fx"), x + w * 0.5f + 160.f, y - 33.f, Font::Condensed, 20.f, col::TextMed);
+
+  pushClip(x - 14.f, y - 18.f, w + 28.f, h + 38.f); // zoomed in, much of it lies outside
+  // The ruler, under the track.
+  const float every = rulerStep(k);
+  for (int i = int(ceilf(k.from / every)); float(i) * every <= k.from + k.span; ++i) {
+    const float t = float(i) * every, px = k.px(t);
+    rect(px - 0.5f, y + h + 2.f, 1.f, 5.f, withAlpha(col::Text, 0.4f));
+    if (px + 40.f < x + w)
+      text(every < 1.f ? num(t, "%.1f") : std::to_string(int(t) / 60) + ":" + (int(t) % 60 < 10 ? "0" : "") + std::to_string(int(t) % 60),
+           px + 4.f, y + h + 2.f, Font::Mono, 13.f, col::TextMed);
+  }
   // Track, trimmed parts dimmed.
-  rect(x, y + h * 0.5f - 1.5f, w, 3.f, withAlpha(col::Text, 0.3f));
-  float in = session::start() / dur, out = session::end() / dur;
-  rect(x + w * in, y + h * 0.5f - 1.5f, w * (out - in), 3.f, withAlpha(col::Text, 0.8f));
+  const float hx = k.px(session::start()), ox = k.px(session::end()), left = k.px(0.f), right = k.px(dur);
+  rect(left, y + h * 0.5f - 1.5f, right - left, 3.f, withAlpha(col::Text, 0.3f));
+  rect(hx, y + h * 0.5f - 1.5f, ox - hx, 3.f, withAlpha(col::Text, 0.8f));
+  // Fades and the crossfade, as slopes.
+  {
+    float in = 0, out = 0;
+    fadesOf(session::index(), in, out);
+    const float cross = crossAfter(session::index());
+    if (in > 0.f || out > 0.f || cross > 0.f) {
+      const film::Warp warp = warpOf(session::index());
+      const uint32_t slope = withAlpha(col::Text, 0.6f);
+      if (in > 0.f) line(hx, y + h, k.px(float(warp.clipAt(in))), y, slope);
+      if (out > 0.f) line(k.px(float(warp.clipAt(warp.length() - out))), y, ox, y + h, slope);
+      if (cross > 0.f) {
+        const float a = k.px(float(warp.clipAt(warp.length() - cross)));
+        rect(a, y, ox - a, h, withAlpha(col::Accent, 0.25f));
+        line(a, y, ox, y + h, slope);
+        line(a, y + h, ox, y, slope);
+      }
+    }
+  }
   // Trim handles, just outside the kept part.
-  int hotKey = -1;
-  Drag hot = g_drag != Drag::None ? g_drag : timelineAt(*pc, dur, hotKey);
-  if (g_drag == Drag::Key) hotKey = g_dragItem;
-  float hx = x + w * in, ox = x + w * out;
-  rect(x, y, hx - x, h, withAlpha(col::Ink, 0.45f));
-  rect(ox, y, x + w - ox, h, withAlpha(col::Ink, 0.45f));
+  int hotItem = -1;
+  const Drag hot = g_drag != Drag::None ? g_drag : timelineAt(*pc, dur, hotItem);
+  if (g_drag == Drag::Key || g_drag == Drag::Speed) hotItem = g_dragItem;
+  if (hx > left) rect(left, y, hx - left, h, withAlpha(col::Ink, 0.45f));
+  if (right > ox) rect(ox, y, right - ox, h, withAlpha(col::Ink, 0.45f));
   rect(hx - 8.f, y, 8.f, h, hot == Drag::Start ? col::Focus : withAlpha(col::Text, 0.8f), 2.f);
   rect(ox, y, 8.f, h, hot == Drag::End ? col::Focus : withAlpha(col::Text, 0.8f), 2.f);
-  if (pc->in > 0.f || pc->out > 0.f)
-    text("Kept " + fmtTime(session::start()) + " - " + fmtTime(session::end()), x + w * 0.5f + 120.f, y - 34.f, Font::Mono,
-         20.f, col::TextMed, Right);
-  // Keyframes: diamonds (squares), pink.
-  for (const Keyframe &k : pc->keys) {
-    float kx = x + w * k.t / dur;
-    bool here = fabsf(k.t - g_t) <= 0.04f || (hot == Drag::Key && hotKey == int(&k - pc->keys.data()));
-    rect(kx - 6.f, y + h * 0.5f - 6.f, 12.f, 12.f, here ? col::Focus : col::Accent, 2.f);
+  // The speed: a line from the bottom (stopped) to the top (200%), its points along the bottom.
+  if (!pc->ramp.empty()) {
+    float was = 0.f;
+    for (float px = fmaxf(x, left); px <= fminf(x + w, right); px += 8.f) {
+      const float at = y + h - 2.f - (h - 4.f) * film::speedAt(*pc, k.time(px)) / film::kFastest;
+      if (px > fmaxf(x, left)) line(px - 8.f, was, px, at, withAlpha(col::Warning, 0.55f), 1.5f);
+      was = at;
+    }
+    for (size_t i = 0; i < pc->ramp.size(); ++i) {
+      const float px = k.px(pc->ramp[i].t);
+      const bool here = fabsf(pc->ramp[i].t - g_t) <= 0.05f || (hot == Drag::Speed && hotItem == int(i));
+      rect(px - 5.f, y + h - 7.f, 10.f, 10.f, here ? col::Focus : col::Warning, 2.f);
+    }
   }
-  // Playhead.
-  drawPlayhead(x + w * g_t / dur, y, h, hot == Drag::Playhead);
+  // Keyframes: diamonds (squares), pink.
+  for (size_t i = 0; i < pc->keys.size(); ++i) {
+    const float px = k.px(pc->keys[i].t);
+    const bool here = fabsf(pc->keys[i].t - g_t) <= 0.04f || (hot == Drag::Key && hotItem == int(i));
+    rect(px - 6.f, y + h * 0.5f - 6.f, 12.f, 12.f, here ? col::Focus : col::Accent, 2.f);
+  }
+  drawPlayhead(k.px(g_t), y, h, hot == Drag::Playhead);
+  popClip();
+}
+
+// ---- Fades on screen -----------------------------------------------------------
+// Two scenes can't be drawn at once. Playing on through a crossfade, the last
+// picture of the clip that ends is held and thins out over the next one; the
+// export blends the two moving.
+struct Dissolve {
+  enum { None, Asked, Ready, Over } state = None;
+  std::string file;
+  uint32_t stamp = 0, into = 0; // the clip it lies over
+  int frames = 0;
+  double at = 0;
+} g_dissolve;
+
+void dropDissolve() {
+  if (g_dissolve.state == Dissolve::Asked) capture::cancel();
+  g_dissolve.state = Dissolve::None;
+}
+// Called each frame at the start of a crossfade, the clip held: true once its
+// picture is up (or can't be had), and the next clip may come in under it.
+bool pictureHeld() {
+  Dissolve &d = g_dissolve;
+  if (d.state == Dissolve::None) {
+    thumbs::drop();
+    if (!capture::install()) return true;
+    capture::request();
+    d.state = Dissolve::Asked;
+    d.at = game::now();
+    return false;
+  }
+  if (d.state == Dissolve::Asked) {
+    if (!capture::done()) {
+      if (game::now() - d.at < 0.7) return false;
+      dropDissolve();
+      return true;
+    }
+    uint32_t w = 0, h = 0;
+    std::vector<uint8_t> little;
+    if (capture::ok()) little = thumbs::shrink(capture::pixels().data(), capture::width(), capture::height(), w, h);
+    static uint32_t s_count = 0;
+    ++s_count;
+    d.file = paths::sub("Temp") + "\\crossfade" + (s_count & 1 ? "1" : "2") + ".jpg"; // the last one may still be being read
+    if (little.empty() || !thumbs::writeJpeg(d.file, little, w, h)) {
+      d.state = Dissolve::None;
+      return true;
+    }
+    d.stamp = s_count;
+    d.frames = 0;
+    d.state = Dissolve::Ready;
+    return false;
+  }
+  return ++d.frames > 3; // drawn over the same picture until it is surely there
+}
+
+void drawFades() {
+  const int i = session::index();
+  const film::Warp warp = warpOf(i);
+  const double at = warp.filmAt(g_t);
+  Dissolve &d = g_dissolve;
+  float o = d.state == Dissolve::Ready ? 1.f : 0.f;
+  if (d.state == Dissolve::Over) {
+    const int prev = nextPlayable(i, -1);
+    const float cross = prev >= 0 ? crossAfter(prev) : 0.f;
+    if (d.into == session::pclip()->id && at < cross) o = 1.f - float(at) / cross;
+    else d.state = Dissolve::None;
+  }
+  if (o > 0.f) {
+    const float w = H() * 16.f / 9.f;
+    image(d.file, d.stamp, (W() - w) * 0.5f, 0.f, w, H(), o);
+  }
+  if (g_editCam) return; // the shot in full while it is framed
+  float in = 0, out = 0;
+  fadesOf(i, in, out);
+  const float gain = film::fadeGain(at, warp.length(), in, out);
+  if (gain < 1.f) rect(0.f, 0.f, W(), H(), withAlpha(0x000000FF, 1.f - gain));
 }
 
 void doExport() {
   thumbs::drop(); // the export grabs frames of its own
+  dropDissolve();
   std::string path;
   // The project stays staged: the export opens its clips instantly.
   if (!exporter::chooseDestination(g_project, g_export, path)) { // cancelled: everything is as it was
@@ -2102,10 +2545,28 @@ void screenProject() {
   pc = session::pclip();
   if (!pc || !session::clip()) { go(Screen::Main); return; }
   if (binds::pressed(Act::EditCamera) || hit("Edit Camera") || hit("Done")) setEditCamera(!g_editCam);
-  if (!g_ptr.down) g_drag = Drag::None;
+  if (!g_ptr.down) {
+    if (g_drag == Drag::Clip) dropClip();
+    g_drag = Drag::None;
+  }
+  if (!g_editCam) {
+    if (binds::pressed(Act::Split)) splitHere();
+    if (binds::pressed(Act::Copy)) {
+      if (keyHere()) copyKeys(false);
+      else copyLook();
+    }
+    if (binds::pressed(Act::Paste)) {
+      if (g_board.kind == Board::Empty) say("Nothing copied yet.");
+      else if (g_board.kind == Board::Keys) pasteKeys();
+      else pasteLook(false);
+    }
+  }
+  pc = session::pclip(); // maybe another clip now
+  if (!pc || !session::clip()) { go(Screen::Main); return; }
   if (g_ptr.pressed) {
     g_dragging = g_dragSaved = false;
     g_dragFrom = g_ptr.x;
+    g_dragT = g_t;
     if (over(kPx, kPy + 8.f, kPw, 46.f)) // tabs
       for (int i = 0, tab = 0; tab < 5; ++tab) {
         if (tab == 2 && !s_lights) continue;
@@ -2181,7 +2642,6 @@ void screenProject() {
 
   // Timeline: play/pause, scrub, keys.
   const float dur = session::clip()->duration();
-  float speed = fmaxf(0.05f, pc->speed);
   if (binds::pressed(Act::Play) || hit("Play") || hit("Pause")) {
     g_playing = !g_playing;
     if (g_playing && (g_t >= session::end() - 0.01f || g_t < session::start())) g_t = session::start();
@@ -2198,37 +2658,70 @@ void screenProject() {
       if (next ? (k.t > g_t + 0.05f && k.t < best) : (k.t < g_t - 0.05f && k.t > best)) best = k.t;
     if (fabsf(best) < 1e8f) { g_t = best; scrubbed = true; }
   }
+  // Zoom the timeline: the wheel over it (with Shift, along it), or the camera's
+  // zoom keys while the camera isn't being flown.
+  if (!g_editCam) {
+    const bool there = !g_hideUi && over(kLineX - 16.f, lineY() - 44.f, lineW() + 32.f, kLineH + 64.f);
+    const timeline::Track k = track(dur);
+    if (int wheel = there ? input::mouseWheel() : 0) {
+      if (input::keyDown(VK_SHIFT)) g_view.from -= float(wheel) * k.span * 0.1f;
+      else g_view.zoom(dur, clampf(k.time(g_ptr.x), k.from, k.from + k.span), powf(0.8f, float(wheel)));
+    }
+    if (binds::pressed(Act::ZoomIn)) g_view.zoom(dur, g_t, 0.5f);
+    if (binds::pressed(Act::ZoomOut)) g_view.zoom(dur, g_t, 2.f);
+  }
   // The mouse on the timeline and the project strip.
   if (!g_hideUi && g_ptr.pressed && g_drag == Drag::None) {
     g_drag = timelineAt(*pc, dur, g_dragItem);
     if (g_drag == Drag::Key) { // a click goes to it, a drag moves it
       g_t = pc->keys[size_t(g_dragItem)].t;
       scrubbed = true;
+    } else if (g_drag == Drag::Speed) {
+      g_t = pc->ramp[size_t(g_dragItem)].t;
+      scrubbed = true;
     } else if (g_drag == Drag::None && overStrip()) {
       g_drag = Drag::Strip;
+    } else if (g_drag == Drag::None && (g_dragItem = stripClip()) >= 0) {
+      g_drag = Drag::Clip;
     }
   }
   if (g_drag != Drag::None && fabsf(g_ptr.x - g_dragFrom) > 4.f) g_dragging = true;
-  const float at = (g_ptr.x - kLineX) / lineW(); // 0..1 along either
+  const float at = (g_ptr.x - kLineX) / lineW(); // 0..1 along the project
+  // On the clip: past an edge of a zoomed timeline, the view moves along.
+  const timeline::Track line = track(dur);
+  const float under = line.time(clampf(g_ptr.x, line.x - line.w * 0.02f, line.x + line.w * 1.02f));
+  // Near a mark, on it, unless Shift is held.
+  const bool loose = input::keyDown(VK_SHIFT);
+  enum : unsigned { ToKeys = 1, ToEnds = 2, ToPlayhead = 4 };
+  auto snapped = [&](float t, unsigned to) {
+    if (loose) return t;
+    std::vector<float> marks;
+    if (to & ToKeys) marks = keyTimes(*pc);
+    if (g_drag != Drag::Speed)
+      for (float m : speedTimes(*pc)) marks.push_back(m);
+    if (to & ToEnds) marks.insert(marks.end(), {session::start(), session::end()});
+    if (to & ToPlayhead) marks.push_back(g_dragT);
+    return timeline::snap(line, t, marks);
+  };
   auto saveOnce = [] {
     if (!g_dragSaved) saveUndo("");
     g_dragSaved = true;
   };
   if (g_drag == Drag::Playhead) {
-    g_t = clampf(at * dur, first, dur);
+    g_t = clampf(snapped(under, ToKeys | ToEnds), first, dur);
     scrubbed = true;
   } else if (g_drag == Drag::Start && g_dragging) {
     saveOnce();
-    trimStart(*pc, at * dur);
+    trimStart(*pc, snapped(under, ToKeys | ToPlayhead));
     g_t = session::start(); // the picture shows the frame it will start on
     scrubbed = true;
   } else if (g_drag == Drag::End && g_dragging) {
     saveOnce();
-    trimEnd(*pc, at * dur);
+    trimEnd(*pc, snapped(under, ToKeys | ToPlayhead));
     g_t = session::end();
     scrubbed = true;
   } else if (g_drag == Drag::Key && g_dragging && g_dragItem < int(pc->keys.size())) {
-    float t = clampf(at * dur, first, dur);
+    float t = clampf(snapped(under, ToEnds | ToPlayhead), first, dur);
     bool free = true; // never onto another keyframe
     for (size_t i = 0; i < pc->keys.size(); ++i)
       if (int(i) != g_dragItem && fabsf(pc->keys[i].t - t) < 0.09f) free = false;
@@ -2240,10 +2733,23 @@ void screenProject() {
       g_t = t;
       scrubbed = true;
     }
+  } else if (g_drag == Drag::Speed && g_dragging && g_dragItem < int(pc->ramp.size())) {
+    const float t = clampf(snapped(under, ToKeys | ToEnds | ToPlayhead), first, dur);
+    bool free = true;
+    for (size_t i = 0; i < pc->ramp.size(); ++i)
+      if (int(i) != g_dragItem && fabsf(pc->ramp[i].t - t) < 0.11f) free = false;
+    if (free) {
+      saveOnce();
+      pc->ramp[size_t(g_dragItem)].t = t;
+      film::sortSpeedPoints(*pc);
+      g_dragItem = std::max(0, film::speedPointAt(*pc, t));
+      g_t = t;
+      scrubbed = true;
+    }
   } else if (g_drag == Drag::Strip) {
     int clipAt = -1;
     float t = 0;
-    if (stripAt(at, clipAt, t) && (clipAt == session::index() || enterClip(clipAt, true))) {
+    if (stripAt(at, clipAt, t, loose ? 0.f : 8.f / lineW()) && (clipAt == session::index() || enterClip(clipAt, true))) {
       g_t = t;
       scrubbed = true;
     }
@@ -2253,7 +2759,9 @@ void screenProject() {
   // may change the clip.
   if (int dir = (binds::pressed(Act::ClipEnd) ? 1 : 0) - (binds::pressed(Act::ClipStart) ? 1 : 0)) {
     float stop = 0.f;
-    if (timeline::nextStop(session::pclip()->keys, g_t, session::start(), session::end(), dir, stop)) {
+    std::vector<float> marks = keyTimes(*session::pclip());
+    for (float m : speedTimes(*session::pclip())) marks.push_back(m);
+    if (timeline::nextStop(marks, g_t, session::start(), session::end(), dir, stop)) {
       g_t = stop;
       scrubbed = true;
     } else {
@@ -2264,19 +2772,31 @@ void screenProject() {
     }
   }
   if (scrubbed) g_playing = false; // moving the playhead pauses
+  if (!g_playing) dropDissolve();
   if (g_playing) {
-    g_t += game::tickWallDt() * speed;
-    if (g_t >= session::end()) {
+    const int i = session::index();
+    const film::Warp warp = warpOf(i);
+    const float cross = crossAfter(i), was = g_t;
+    const double film = warp.filmAt(g_t) + game::tickWallDt(), ends = warp.length() - cross;
+    g_t = float(warp.clipAt(film));
+    if (film >= ends) {
       // On to the next clip of the project without a pause (every clip is
-      // staged already), carrying the overshoot; or stop at the end.
-      float over = (g_t - session::end()) / speed;
-      int next = nextPlayable(session::index(), +1);
-      if (next >= 0 && enterClip(next, true)) {
-        g_t += over * fmaxf(0.05f, session::pclip()->speed);
+      // staged already), carrying the overshoot; or stop at the end. For a
+      // crossfade this one's last picture is taken first, a few frames.
+      const int next = nextPlayable(i, +1);
+      if (next >= 0 && cross > 0.f && !pictureHeld()) {
+        g_t = was;
+      } else if (next >= 0 && enterClip(next, true)) {
+        g_t = float(warpOf(next).clipAt(film - ends));
         g_playing = true;
+        if (g_dissolve.state == Dissolve::Ready) {
+          g_dissolve.state = Dissolve::Over;
+          g_dissolve.into = session::pclip()->id;
+        }
       } else {
         g_t = session::end();
         g_playing = false;
+        dropDissolve();
       }
     }
   } else if (scrubbed) {
@@ -2293,6 +2813,9 @@ void screenProject() {
   pc = session::pclip(); // maybe another clip now
   if (!pc || !session::clip()) { go(Screen::Main); return; }
   g_t = clampf(g_t, session::first(), session::clip()->duration());
+  track(session::clip()->duration()); // another clip: all of it
+  if (g_t != g_viewT || g_playing) g_view.follow(session::clip()->duration(), g_t, g_drag != Drag::None);
+  g_viewT = g_t;
 
   // Keyframes: K / Y adds (or updates) one at the playhead; Delete / RS removes it.
   if (binds::pressed(Act::AddKeyframe) || hit("Add Key") || hit("Update Key")) keyframeHere();
@@ -2369,7 +2892,14 @@ void screenProject() {
   const float rollWas = g_CamRoll;
   session::setInput(g_editCam); // held still unless the camera is being edited
   camtrack::Pose pose = session::show(g_t, g_playing, fly);
-  if (g_playing) sound::play(pc->path, g_t, speed, pc->volume);
+  if (g_playing) {
+    float in = 0, out = 0;
+    fadesOf(session::index(), in, out);
+    const film::Warp warp = warpOf(session::index());
+    const int before = nextPlayable(session::index(), -1);
+    if (g_dissolve.state == Dissolve::Over && before >= 0) in = crossAfter(before); // comes up as the last one goes
+    sound::play(pc->path, g_t, film::speedAt(*pc, g_t), pc->volume * film::fadeGain(warp.filmAt(g_t), warp.length(), in, out));
+  }
   else sound::stop();
   if (!fly && pc->keys.empty()) effects::apply(s, session::camHandle()); // no keys to blend: the menu's look
   if (fly) {
@@ -2390,7 +2920,7 @@ void screenProject() {
     s_openClip = pc->path;
     s_openAt = game::now();
   }
-  if (game::now() - s_openAt > 1.0 && !g_editCam && !thumbs::stamp(pc->path)) {
+  if (game::now() - s_openAt > 1.0 && !g_editCam && g_dissolve.state == Dissolve::None && !thumbs::stamp(pc->path)) {
     s_openAt = game::now() + 5.0; // not again at once if it fails
     thumbs::ask(pc->path);
   }
@@ -2401,6 +2931,7 @@ void screenProject() {
   }
 
   // ---- Draw ----
+  drawFades();
   drawGuides(s);
   if (g_hideUi) {
     // A reminder for two seconds, then nothing on screen but the picture.
@@ -2462,6 +2993,9 @@ void open() {
   if (g_open) return;
   if (recorder::recording()) recorder::stop();
   g_open = true;
+  // Until the editor closes, exports and loading included: the game gets no
+  // keys, and Esc and Start can't open its pause menu.
+  input::setStandingBlock(input::kBlockKeys | input::kBlockMouse | input::kBlockPad | input::kBlockMenu);
   g_openedAt = vui::time();
   g_ptr = Pointer{};
   g_drag = Drag::None;
@@ -2516,6 +3050,9 @@ void close() {
   hudhide::setHidden(false);
   game::log("%s", hudhide::status().c_str());
   g_open = false;
+  dropDissolve();
+  for (const char *n : {"\\crossfade1.jpg", "\\crossfade2.jpg"}) DeleteFileA((paths::sub("Temp") + n).c_str());
+  input::setStandingBlock(0);
   music::stop();
   sound::muteGame(false);
   paths::iniSet("ExportFormat", std::to_string(int(g_export.format)));
@@ -2530,7 +3067,6 @@ void tick() {
   static const float s_music = float(paths::iniInt("MenuMusicVolume", 40)) / 100.f;
   if (g_musicOn && !session::isOpen() && g_screen != Screen::Project && g_screen != Screen::Busy) music::play(s_music);
   else music::stop();
-  input::blockGame(input::kBlockKeys | input::kBlockMouse | input::kBlockPad);
   nat::blockGameplayThisFrame(); // the game's own actions too (phone, any pad)
   static const bool s_photoFlag = paths::iniInt("PhotoModeFlag", 1) == 1;
   nat::hideHudThisFrame(s_photoFlag);
@@ -2539,7 +3075,7 @@ void tick() {
     // A clip is a recorded moment, not a live world: paused, everything holds
     // still (traffic, people, physics, water, particles); playing, the world
     // runs at the clip's speed. The free camera runs on wall-clock time.
-    float sp = fminf(1.f, fmaxf(0.05f, session::pclip()->speed));
+    float sp = fminf(1.f, film::speedAt(*session::pclip(), g_t));
     // Scrubbing while paused: people only take a new place and pose when the
     // game animates them, which it doesn't at time scale 0 (cars, with no
     // skeleton, moved; everyone else stayed put). A few frames at a crawl
@@ -2555,6 +3091,8 @@ void tick() {
       holdWorld(0.25f);
     } else holdWorld(0.f);
   } else holdWorld(1.f);
+
+  binds::flying(g_screen == Screen::Project && g_editCam);
 
   // The pointer. It hides while the keys or pad are used, until the mouse moves.
   const bool editing = g_screen == Screen::Project && (g_editCam || g_hideUi);

@@ -15,7 +15,7 @@ namespace ve::binds {
 enum class Act {
   Record, OpenEditor,
   EditCamera, Play, ScrubBack, ScrubForward, ScrubFine, ClipStart, ClipEnd, PrevKeyframe, NextKeyframe,
-  AddKeyframe, DeleteKeyframe, PrevTab, NextTab, Undo, Redo, HideUI, HideCharacter, GameCamera, Save,
+  AddKeyframe, DeleteKeyframe, PrevTab, NextTab, Undo, Redo, HideUI, HideCharacter, GameCamera, Save, Split, Copy, Paste,
   Forward, Back, Left, Right, Up, Down, Fast, Slow, ZoomIn, ZoomOut,
   CreateProject, Delete, Rename, Music,
   Count
@@ -32,6 +32,10 @@ const Def *defs(); // Act::Count of them, in order
 
 void init();     // reads ViceEditor.ini
 void newFrame(); // once per frame, after input::beginFrame
+
+// While the camera is flown, Ctrl, Shift and Alt are its keys: Ctrl+K is K with
+// the camera going down, not a split. Split, copy and paste are off then.
+void flying(bool on);
 
 bool pressed(Act a); // went down this frame, key or pad
 bool down(Act a);    // held, key or pad

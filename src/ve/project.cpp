@@ -4,6 +4,7 @@
 // "clip", "key" and "light" lines and closed by the next one. Unknown keys are
 // skipped, so newer files still open in older builds.
 #include "project.h"
+#include "film.h"
 #include "thumbs.h"
 #include "paths.h"
 
@@ -58,6 +59,15 @@ Settings lerpSettings(const Settings &a, const Settings &b, float k) {
   return o;
 }
 
+void applyLook(Settings &to, const Settings &look) {
+  Settings s = look;
+  s.fov = to.fov;
+  s.roll = to.roll;
+  s.focusDistance = to.focusDistance;
+  s.grid = to.grid;
+  to = s;
+}
+
 uint32_t newClipId() {
   static uint32_t s_last = 0;
   return ++s_last;
@@ -101,6 +111,8 @@ bool Project::save() {
     fprintf(f, "clip %s\n name %s\n trim %g %g\n speed %g\n ambient %d\n weather %lld\n time %d %d\n", c.path.c_str(),
             c.name.c_str(), c.in, c.out, c.speed, c.hideAmbient ? 1 : 0, static_cast<long long>(c.weather), c.hour, c.minute);
     fprintf(f, " volume %g\n", c.volume);
+    if (c.fadeIn > 0 || c.fadeOut > 0 || c.cross > 0) fprintf(f, " fades %g %g %g\n", c.fadeIn, c.fadeOut, c.cross);
+    for (const SpeedPoint &r : c.ramp) fprintf(f, " ramp %.9g %g\n", r.t, r.speed);
     if (c.hasView)
       fprintf(f, " view %d %d %d %g %g %g %g %g %g %g %g\n", c.viewGame ? 1 : 0, int(c.view.mode), c.view.target, c.view.pos[0],
               c.view.pos[1], c.view.pos[2], c.view.rot[0], c.view.rot[1], c.view.rot[2], c.view.s.fov, c.view.s.roll);
@@ -162,7 +174,13 @@ bool loadProject(const std::string &path, Project &out) {
     else if (w == "name" && !key) clip->name = rest;
     else if (w == "trim") sscanf_s(rest, "%f %f", &clip->in, &clip->out);
     else if (w == "speed") clip->speed = float(atof(rest));
-    else if (w == "ambient") clip->hideAmbient = atoi(rest) != 0;
+    else if (w == "fades") {
+      sscanf_s(rest, "%f %f %f", &clip->fadeIn, &clip->fadeOut, &clip->cross);
+      for (float *v : {&clip->fadeIn, &clip->fadeOut, &clip->cross}) *v = *v > 0.f ? fminf(*v, 10.f) : 0.f; // nan too
+    } else if (w == "ramp") {
+      SpeedPoint r;
+      if (sscanf_s(rest, "%f %f", &r.t, &r.speed) == 2 && r.t >= 0.f && r.speed > 0.f) clip->ramp.push_back({r.t, film::legal(r.speed)});
+    } else if (w == "ambient") clip->hideAmbient = atoi(rest) != 0;
     else if (w == "weather") clip->weather = atoll(rest);
     else if (w == "time") sscanf_s(rest, "%d %d", &clip->hour, &clip->minute);
     else if (w == "volume") clip->volume = fminf(1.f, fmaxf(0.f, float(atof(rest))));
@@ -237,7 +255,10 @@ bool loadProject(const std::string &path, Project &out) {
     }
   }
   fclose(f);
-  for (ProjectClip &c : out.clips) sortKeys(c);
+  for (ProjectClip &c : out.clips) {
+    sortKeys(c);
+    film::sortSpeedPoints(c);
+  }
   if (out.name.empty()) {
     size_t slash = path.find_last_of("\\/"), dot = path.find_last_of('.');
     out.name = path.substr(slash + 1, dot - slash - 1);

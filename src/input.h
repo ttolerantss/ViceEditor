@@ -24,8 +24,14 @@ void shutdown(); // DllMain detach: leave ReShade
 // kBlockPad: larp's own XInputGetState reads (its import entry is patched)
 // come back with no sticks, triggers or buttons but Start/Back; Simple Camera
 // reads the pad past that, through ViceHook.
-enum : unsigned { kBlockKeys = 1, kBlockMouse = 2, kBlockPad = 4 };
+// kBlockMenu: Esc and the pad's Start and Back too, so the pause menu can't open.
+enum : unsigned { kBlockKeys = 1, kBlockMouse = 2, kBlockPad = 4, kBlockMenu = 8 };
 void blockGame(unsigned what);
+// The same without asking every frame, until told otherwise (0). It still
+// lapses half a second after the frames stop: a pause menu that did open must
+// be able to hear Esc.
+void setStandingBlock(unsigned what);
+void keepAlive(); // during long work with no frames (loading): the block and the hooks stay
 bool reshadeOverlayOpen();
 void setReShadeOverlayOpen(bool open); // reshade_link.cpp
 // Once per frame, before anything reads input.
