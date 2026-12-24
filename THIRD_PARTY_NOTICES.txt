@@ -12,7 +12,7 @@ external/vicehook/inc/natives.h
   native_table_full.json), licensed under CC BY 4.0
   (https://creativecommons.org/licenses/by/4.0/). Changed: turned into C++
   wrappers for ViceHook. The licence covers only the rights its contributors
-  hold in the database.
+  hold in the database. That repository was no longer online on 24 December 2026.
 
 src/vise/overlay.cpp
   Adapted from ViceHook's src/overlay.cpp (MIT, see external/vicehook/LICENSE).

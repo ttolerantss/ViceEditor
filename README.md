@@ -140,13 +140,15 @@ KeySave=None            ; off
 
 ## Credits and licences
 
-- **Simple Camera VI** by crxhvrd (MIT): the free camera, camera driver, input, game helpers and VISE host shim. See `LICENSE` and `upstream/`.
-- **VISE** by letilav0 (MIT): plugin ABI, game-UI prompt header, the pose-hook approach (AnimPoseBridge) and the HUD natives as used in `photo_mode_director.luau`.
-- **ScriptHook VI NativeDB** (CC BY 4.0): native ids.
-- **Kerosene** (ACDevkit, MIT): how 1.0.2.1 takes `SET_WEATHER_TYPE`, via Simple Camera.
-- **PEVsufferer's ViceCam**: the approach only. It's GPL-3.0, so none of its code is used.
+- **[Simple Camera VI](https://github.com/crxhvrd/simplecameraVI)** by [crxhvrd](https://github.com/crxhvrd) (MIT): the free camera, camera driver, input, game helpers and VISE host shim. See [LICENSE](LICENSE) and [upstream/](upstream/).
+- **[VISE](https://github.com/letilav0/VISE)** by [letilav0](https://github.com/letilav0) (MIT): plugin ABI, game-UI prompt header, the pose-hook approach (AnimPoseBridge) and the HUD natives as used in `photo_mode_director.luau`.
+- **[Kerosene](https://github.com/ACDevkit/Kerosene)** by [ACDevkit](https://github.com/ACDevkit) (MIT): the [ViceHook plugin SDK](https://github.com/ACDevkit/Kerosene/tree/main/sdk/vicehook), the weather list and how 1.0.2.1 takes `SET_WEATHER_TYPE`.
+- **ScriptHook VI NativeDB** by modpapi ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)): native ids. Its repository is no longer online.
+- **[rpf9-research](https://github.com/JoshRob297/rpf9-research)** by [JoshRob297](https://github.com/JoshRob297): the chunk layout of the game's font file.
+- **[ViceCam](https://github.com/PEVsufferer/ViceCam)** by [PEVsufferer](https://github.com/PEVsufferer): the approach only. It's GPL-3.0, so none of its code is used.
+- Headers and protocol for Simple Camera's ReShade support: **[ReShade](https://github.com/crosire/reshade)** by [crosire](https://github.com/crosire) (BSD-3-Clause or MIT), **[Dear ImGui](https://github.com/ocornut/imgui)** by [ocornut](https://github.com/ocornut) (MIT) and **[IGCS Connector](https://github.com/FransBouma/IgcsConnector)** by [FransBouma](https://github.com/FransBouma) (MIT). Vice Editor doesn't need any of them installed.
 
-See `THIRD_PARTY_NOTICES.txt` for the full notices.
+See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for the full notices.
 
 ## Legal
 
