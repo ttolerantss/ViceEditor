@@ -140,10 +140,18 @@ KeySave=None            ; off
 ```
 
 - The arrows, Enter and Esc, and the D-pad, A and B, always work the menus.
-- A name it can't read goes back to the default. That, and two actions on the same key, are noted in `SimpleCamera.log` in the `plugins` folder.
+- A name it can't read goes back to the default. That, and two actions on the same key, are noted in the [log](#if-something-goes-wrong).
 - Delete a line, or the whole file, to get the defaults back.
 - Once per game session, when you first open the editor, it asks GitHub if a newer version is out and says so in the main menu. It downloads nothing. `CheckForUpdates=0` turns this off.
 - After an update, new settings are added and yours are kept. The file as it was is saved as `ViceEditor.ini.bak`.
+
+## If something goes wrong
+
+Vice Editor keeps a log at `plugins\ViceEditor\ViceEditor.log`. It starts a new one each time the game starts, and keeps the last three as `ViceEditor.1.log` to `ViceEditor.3.log`. After a crash, copy the log before you start the game four more times.
+
+Open an [issue](https://github.com/ttolerantss/ViceEditor/issues) with the log, what you did and what happened. Windows user names are left out of the log. Clip and project names, and any other folder names, are not. Nothing is ever sent for you.
+
+If the game crashes, Vice Editor tries to write down what failed and in which file. Some crashes close the game too fast for that. For those, send `vise.log` from the `VODKA` folder too, but check it for your name first.
 
 <details>
 <summary>Settings for finding faults (not written to the file; add them under <code>[ViceEditor]</code>)</summary>

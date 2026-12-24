@@ -11,6 +11,7 @@
 #include "camdrive.h"
 #include "camera.h"
 #include "input.h"
+#include "logfile.h"
 #include "probe.h"
 #include "ve/capture.h"
 #include "ve/editor.h"
@@ -35,7 +36,8 @@ void load();
 
 static void ScriptMain() {
   srand(GetTickCount());
-  game::log("ViceEditor %s (VISE %06X, game %u)", VICEEDITOR_VERSION, getHookVersion(), getGameVersion());
+  logfile::start(VICEEDITOR_VERSION, getHookVersion(), getGameVersion());
+  logfile::watch();
   input::init();
   probe::init(); // finds the game's pause bytes (closing the pause menu from our row)
   settings::captureDefaults();
@@ -67,12 +69,15 @@ static void ScriptMain() {
     game::learnRotationUnits();
 
     if (ve::editor::isOpen()) {
+      logfile::doing("in the editor");
       ve::editor::tick();
     } else {
       bool open = ve::gameui::editorRequested() || ve::binds::pressed(ve::binds::Act::OpenEditor);
       if (open) {
+        logfile::doing("opening the editor");
         ve::editor::open();
       } else {
+        logfile::doing(ve::recorder::recording() ? "recording" : "playing normally");
         ve::vui::beginFrame();
         ve::recorder::tick();
         ve::vui::endFrame();
@@ -90,6 +95,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
     keyboardHandlerRegister(input::onKeyboard);
     break;
   case DLL_PROCESS_DETACH:
+    logfile::unwatch();
     // At process exit (reserved != null) VISE may already be gone: don't call into it.
     if (!reserved) ve::music::shutdown();
     if (!reserved) ve::sound::shutdown();

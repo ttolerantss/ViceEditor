@@ -684,7 +684,7 @@ void PageMisc(Page &p) {
   p.heading("Debug");
   bool pr = probe::enabled.load();
   if (p.toggle("Log World-Speed State", &pr,
-               "Writes the game's time-scale entries, flags and frame time to SimpleCamera.log twice a second.")) {
+               "Writes the game's time-scale entries, flags and frame time to ViceEditor.log twice a second.")) {
     probe::enabled = pr;
     game::log("probe: %s", pr ? "on" : "off");
   }

@@ -553,7 +553,7 @@ void UpdateFreeCamera() {
     bool ok = CAM::IS_CAM_RENDERING(s_Cam) || sqrtf(dx * dx + dy * dy + dz * dz) < 2.0f;
     game::log("freecam: script camera %s (rendered cam %.1f %.1f %.1f)", ok ? "renders" : "does NOT render",
               rc.x, rc.y, rc.z);
-    if (!ok) showNotification("Simple Camera: script camera isn't rendering (see SimpleCamera.log)");
+    if (!ok) showNotification("Simple Camera: script camera isn't rendering (see ViceEditor.log)");
   }
 
   // Keep the game out of our keys; freeze the player.

@@ -1,5 +1,6 @@
 // ViceEditor - the editor's screens (see editor.h).
 #include "editor.h"
+#include "../logfile.h"
 #include "basis.h"
 #include "binds.h"
 #include "camdrive.h"
@@ -843,6 +844,7 @@ void placeNear(int target) {
 }
 
 bool stageClip(int index) {
+  logfile::doing("placing a clip");
   g_playing = false;
   g_editCam = false;
   g_loadingName = g_project.clips[size_t(index)].name;
@@ -2450,6 +2452,7 @@ void doExport() {
   g_project.save();
   std::string err;
   g_export.clip = std::max(0, g_export.clip);
+  logfile::doing("exporting");
   bool ok = exporter::run(g_project, g_export, path, [](int done, int total, const char *status) {
     backdrop(0.0f);
     float w = 640.f, x = (W() - w) * 0.5f, y = H() - 220.f;

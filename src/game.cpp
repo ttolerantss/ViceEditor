@@ -1,9 +1,9 @@
 // Simple Camera (ViceHook) - common game layer (see game.h).
 #include "game.h"
+#include "logfile.h"
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
-#include <share.h>
 
 namespace game {
 
@@ -170,22 +170,7 @@ void log(const char *fmt, ...) {
   va_start(ap, fmt);
   vsnprintf(msg, sizeof(msg), fmt, ap);
   va_end(ap);
-  static FILE *f = nullptr;
-  if (!f) {
-    char path[MAX_PATH];
-    snprintf(path, sizeof(path), "%sSimpleCamera.log", pluginDir());
-    // Append: a ViceHook hot reload starts a new instance, and the lines from
-    // before it are the ones that explain why you reloaded.
-    f = _fsopen(path, "a", _SH_DENYNO);
-    if (f) fprintf(f, "\n");
-  }
-  if (f) {
-    SYSTEMTIME st;
-    GetLocalTime(&st);
-    fprintf(f, "[%02d:%02d:%02d.%03d] %s\n", st.wHour, st.wMinute, st.wSecond,
-            st.wMilliseconds, msg);
-    fflush(f);
-  }
+  logfile::write(msg);
 }
 
 } // namespace game

@@ -64,8 +64,7 @@ float tickWallDt(); // real time since the previous tick (clamped 0..0.1)
 // Window-space projection (0..1, origin top-left). False when off screen.
 bool worldToScreen(const Vector3 &w, float *sx, float *sy);
 
-// Script-thread logging into SimpleCamera.log next to the .asi (and ViceHook.log
-// for anything marked important).
+// A line in ViceEditor\ViceEditor.log (logfile.h).
 void log(const char *fmt, ...);
 // Folder that holds SimpleCamera.asi, with a trailing backslash.
 const char *pluginDir();

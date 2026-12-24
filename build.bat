@@ -36,7 +36,7 @@ cl /nologo /MP6 /std:c++17 /O2 /EHsc /MT /LD /utf-8 /W3 /D_CRT_SECURE_NO_WARNING
    /I"%SDK%\inc" /I"%~dp0external\vise\include" /Iexternal\reshade /Iexternal\imgui /Isrc /Isrc\vise /Isrc\ve ^
    /Fobuild\obj\ src\*.cpp src\vise\*.cpp src\ve\*.cpp build\obj\ViceEditor.res ^
    /link user32.lib gdi32.lib psapi.lib ole32.lib shell32.lib comdlg32.lib d3d12.lib dxgi.lib d2d1.lib dwrite.lib windowscodecs.lib winhttp.lib ^
-   /IMPLIB:build\obj\ViceEditor.lib /OUT:build\ViceEditor.asi
+   /MAP:build\ViceEditor.map /IMPLIB:build\obj\ViceEditor.lib /OUT:build\ViceEditor.asi
 if errorlevel 1 exit /b 1
 echo Built build\ViceEditor.asi
 
