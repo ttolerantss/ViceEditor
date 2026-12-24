@@ -966,6 +966,19 @@ void slider(float x, float y, float w, float v, bool focused) {
   rect(x + w * v - k, y - k, k * 2, k * 2, on, k);
 }
 
+void toggle(float right, float y, bool on) {
+  const float x = right - kSwitchW, knob = 15.75f, in = 4.5f;
+  rect(x + 0.75f, y + 0.75f, kSwitchW - 1.5f, kSwitchH - 1.5f, on ? col::Accent : 0x313131FFu, (kSwitchH - 1.5f) * 0.5f);
+  rect(on ? right - in - knob : x + in, y + (kSwitchH - knob) * 0.5f, knob, knob, col::Text, knob * 0.5f);
+}
+
+void stepArrow(float x, float y, float size, bool forward, uint32_t c) {
+  rect(x, y, size, size, withAlpha(c, 0.12f), 4.f);
+  const float cx = x + size * 0.5f, cy = y + size * 0.5f, a = size * 0.2f, d = forward ? 1.f : -1.f;
+  line(cx - a * 0.5f * d, cy - a, cx + a * 0.5f * d, cy, c, 2.f);
+  line(cx + a * 0.5f * d, cy, cx - a * 0.5f * d, cy + a, c, 2.f);
+}
+
 void themeDivider(float x, float y, float w) {
   gradient(x, y, w, 2.f, col::Accent, withAlpha(col::Accent, 0.f), false);
 }

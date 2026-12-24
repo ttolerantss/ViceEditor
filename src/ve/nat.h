@@ -403,9 +403,17 @@ inline void blockGameplayThisFrame() {
 
 // ---- Camera ----
 inline void camMotionBlur(int cam, float v) { vh::invoke<void>(0x9BE7E061BA0276ECull, cam, v); }
+inline void camDof(int cam, const void *params) { vh::invoke<void>(0x0B0E404D1B486BA1ull, cam, reinterpret_cast<uint64_t>(params)); } // lens::CamDof
 // Undoes _SET_CAM_DOF_PARAMS: the camera keeps those until told.
 inline void camDofClear(int cam) { vh::invoke<void>(0x2CF00221E03938D8ull, cam); }
 inline void camFocusDistance(int cam, float m) { vh::invoke<void>(0xE48A98CDEE0CD449ull, cam, m); }
+// Photo Studio's Focus Guide: the game tints what is in and out of focus.
+inline void focusGuide(bool on) { vh::invoke<void>(0x644F42ECD6C19481ull, on ? 1 : 0); }
+inline bool focusGuideOn() { return vh::invoke<int>(0x81CF99FFBB51FFFDull) & 1; }
+inline void focusGuideStyle() { // as Photo Studio starts it: whites at 0.2 and 0.4, softness 0.02
+  alignas(16) float s[12] = {1, 1, 1, 0.2f, 1, 1, 1, 0.4f, 0.02f, 0, 0, 0};
+  vh::invoke<void>(0x120682EEA28614CEull, reinterpret_cast<uint64_t>(s));
+}
 inline void camNearClip(int cam, float m) { vh::invoke<void>(0x8D59EC9B56DBFD7Dull, cam, m); }
 inline void camFarClip(int cam, float m) { vh::invoke<void>(0x09CFDEEEA1CD7E84ull, cam, m); }
 inline void camShake(int cam, int type, float amp) { vh::invoke<void>(0x2FAF2B180658430Aull, cam, type, amp); }

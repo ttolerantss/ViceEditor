@@ -1,5 +1,6 @@
 // ViceEditor - Photo Studio's effects (see effects.h).
 #include "effects.h"
+#include "lens.h"
 #include "nat.h"
 
 #include <cmath>
@@ -122,13 +123,11 @@ void apply(const Settings &s, int cam) {
   // Camera side.
   if (cam >= 0) {
     nat::camFocusDistance(cam, s.dof ? s.focusDistance : 1000.f);
-    // _SET_CAM_DOF_PARAMS takes a struct in GTA V's layout (unverified here):
-    // near/far focus planes around the focus distance, narrowed by aperture.
     if (s.dof) {
-      float spread = s.focusDistance * (0.05f + s.aperture * 0.9f);
-      alignas(16) float dofp[8] = {fmaxf(0.05f, s.focusDistance - spread), s.focusDistance, s.focusDistance + spread,
-                                   s.focusDistance + spread * 4.f, 1.0f, 0, 0, 0};
-      vh::invoke<void>(0x0B0E404D1B486BA1ull, cam, reinterpret_cast<uint64_t>(dofp));
+      alignas(16) lens::CamDof d;
+      d.fnum = lens::fNumber(s.aperture);
+      d.focal = lens::focalLength(s.fov);
+      nat::camDof(cam, &d);
     } else {
       nat::camDofClear(cam); // or the last blur stays on for every keyframe after it
     }

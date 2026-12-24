@@ -25,6 +25,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - Set keyframes with Cut, Linear, Smooth, Ease In, Ease Out or Spline between them.
 - Let the camera look at, follow, chase or ride along with the player, a car or anyone else in the clip.
 - Photo-mode controls for every shot: FOV, roll, focus distance, aperture, shutter speed, exposure, colour, grain, bloom, vignette, lens effects and filters. All of them can be keyframed.
+- A Focus Guide that shows what is in and out of focus while you set up a shot.
 - Undo and redo, mouse, keyboard and controller.
 
 **Export**

@@ -9,6 +9,7 @@
 #include "exporter.h"
 #include "hudhide.h"
 #include "input.h"
+#include "lens.h"
 #include "nat.h"
 #include "paths.h"
 #include "playervis.h"
@@ -730,6 +731,7 @@ void screenConfirm() {
 }
 
 // ---- Project view -------------------------------------------------------------
+bool g_focusGuide = false;            // the Focus Guide row
 struct Row {
   std::string label, desc;
   std::function<std::string()> value; // shown right
@@ -737,6 +739,8 @@ struct Row {
   std::function<void(int)> adjust;    // left/right
   std::function<void()> activate;     // accept
   std::function<void(float)> set;     // 0..1, dragging the slider with the mouse
+  std::function<bool()> toggle;       // a switch: drawn as one, value() on its second line
+  std::function<std::pair<int, int>()> count; // a stepper: which of how many, on its second line with the arrows
   bool noUndo = false;                // changes nothing in the project (or saves its own undo step)
 };
 
@@ -1275,6 +1279,7 @@ Row toggleRow(const char *label, const char *desc, bool *v) {
   r.label = label;
   r.desc = desc;
   r.value = [=] { return std::string(*v ? "On" : "Off"); };
+  r.toggle = [=] { return *v; };
   r.adjust = [=](int) { *v = !*v; };
   r.activate = [=] { *v = !*v; };
   return r;
@@ -1291,6 +1296,7 @@ std::vector<Row> rowsFor(int tab) {
       r.label = "Edit Camera";
       r.desc = "On: the mouse and " + moveKeys() + " (or the sticks) move the camera. Off: the mouse is a pointer. (" + binds::keyLabel(Act::EditCamera) + ")";
       r.value = [] { return std::string(g_editCam ? "On" : "Off"); };
+      r.toggle = [] { return g_editCam; };
       r.adjust = [](int) { setEditCamera(!g_editCam); };
       r.activate = [] { setEditCamera(!g_editCam); };
       r.noUndo = true;
@@ -1310,7 +1316,14 @@ std::vector<Row> rowsFor(int tab) {
     rows.push_back(toggleRow("Focus on Target", "Keep the focus distance on the camera's target while it moves.", &g_autoFocus));
     rows.back().noUndo = true;
     rows.push_back(sliderRow("Aperture", "Lower values give a shallower, blurrier depth of field.", &s.aperture, 0.f, 1.f,
-                          0.02f, [&s] { return num(1.4f + s.aperture * 20.6f, "f/%.1f"); }));
+                          0.02f, [&s] { return num(lens::fNumber(s.aperture), "f/%.1f"); }));
+    if (s.dof) { // the game's own sums, as in its Focus Guide
+      const lens::Range in = lens::sharp(lens::focalLength(s.fov), lens::fNumber(s.aperture), s.focusDistance);
+      rows.back().desc = "Lower values blur more. Sharp now from " + num(in.near_, "%.1f m") +
+                         (in.far_ < 0.f ? std::string(" on.") : " to " + num(in.far_, "%.1f m."));
+    }
+    rows.push_back(toggleRow("Focus Guide", "Show what is in and out of focus. Needs Depth of Field; never in an export.", &g_focusGuide));
+    rows.back().noUndo = true;
     rows.push_back(sliderRow("Shutter Speed", "Slower shutter speeds add motion blur.", &s.shutter, 0.f, 1.f, 0.02f,
                           [&s] { return s.shutter <= 0.001f ? std::string("1/1000") : num(1.f / (1000.f - 970.f * s.shutter), "1/%.0f"); }));
     rows.back().value = [&s] {
@@ -1411,6 +1424,7 @@ std::vector<Row> rowsFor(int tab) {
       r.label = "Filter";
       r.desc = "A Photo Studio filter.";
       r.value = [&s] { return std::string(effects::filterName(s.filter)); };
+      r.count = [&s] { return std::make_pair(s.filter + 1, effects::filterCount()); };
       r.adjust = [&s](int d) { s.filter = (s.filter + d + effects::filterCount()) % effects::filterCount(); };
       rows.push_back(r);
     }
@@ -1523,6 +1537,7 @@ std::vector<Row> rowsFor(int tab) {
         const camtrack::PresetInfo *pi = camtrack::presetInfo(l.preset);
         return pi ? std::string(pi->name) : "Preset " + std::to_string(l.preset + 1);
       };
+      r.count = [&l, presets] { return std::make_pair(l.preset + 1, presets); };
       r.adjust = [&l, presets](int d) {
         l.preset = (l.preset + d + presets) % presets;
         // A preset change re-copies type, colour, shadows, falloff, cone and area, as in the game.
@@ -1533,7 +1548,7 @@ std::vector<Row> rowsFor(int tab) {
       };
       rows.push_back(r);
     }
-    rows.push_back(toggleRow("Light On/Off", "Switch this light.", &l.on));
+    rows.push_back(toggleRow("Visibility", "Turn this light on or off.", &l.on));
     rows.push_back(sliderRow("Rotation", "The rotation of the light.", &l.rotation, 0.f, 180.f, 1.f,
                              [&l] { return num(l.rotation - 90.f, "%.0f\xC2\xB0"); }));
     {
@@ -1742,6 +1757,7 @@ std::vector<Row> rowsFor(int tab) {
       r.label = "Game Camera";
       r.desc = "Watch through the camera you played with (G). Flying the camera or adding a keyframe takes over.";
       r.value = [] { return std::string(session::gameCamera() ? "On" : "Off"); };
+      r.toggle = [] { return session::gameCamera(); };
       r.adjust = [](int) { session::setGameCamera(!session::gameCamera()); };
       r.activate = [] { session::setGameCamera(!session::gameCamera()); };
       r.noUndo = true;
@@ -2131,6 +2147,8 @@ bool stripAt(float k, int &index, float &t, float reach = 0.f) {
 // ---- The mouse on the project view ----------------------------------------------
 const float kPx = 48.f, kPy = 48.f, kPw = 520.f, kRowH = 40.f; // the panel, top left
 const float kSliderW = 140.f;
+const float kRowMore = 30.f;  // a selected switch's or stepper's second line
+const float kStepBox = 24.f;  // a stepper's arrows
 const float kLineX = 64.f, kLineH = 40.f;                        // the timeline
 float lineY() { return H() - 150.f; }
 float lineW() { return W() - 128.f; }
@@ -2138,9 +2156,31 @@ float lineW() { return W() - 128.f; }
 // above the timeline and, with more than one clip, the project strip over it.
 int visibleRows() {
   const float top = lineY() - (g_project.clips.size() > 1 ? 130.f : 44.f); // as drawTimeline draws them
-  return std::min(14, std::max(4, int((top - 12.f - kPy - 120.f - 86.f) / kRowH)));
+  return std::min(14, std::max(4, int((top - 12.f - kPy - 120.f - 86.f - kRowMore) / kRowH)));
 }
 int g_rowScroll = 0;
+// The second line opens for the keys and the controller only: under the mouse,
+// rows opening and closing would slide the others out from under the pointer.
+bool g_rowOpen = true;
+float rowMore(const std::vector<Row> &rows, int i) {
+  return i == g_row && g_rowOpen && i < int(rows.size()) && (rows[size_t(i)].toggle || rows[size_t(i)].count) ? kRowMore : 0.f;
+}
+// The row at a height on screen, or -1.
+int rowAt(const std::vector<Row> &rows, float y) {
+  float top = kPy + 116.f;
+  for (int i = g_rowScroll; i < int(rows.size()) && i < g_rowScroll + visibleRows(); ++i) {
+    const float h = kRowH + rowMore(rows, i);
+    if (y >= top && y < top + h) return i;
+    top += h;
+  }
+  return -1;
+}
+// A one-line row's value; a selected stepper says where in the list it is too.
+std::string valueOf(const Row &r, bool focused) {
+  std::string v = r.value();
+  if (focused && r.count) v += "   " + std::to_string(r.count().first) + " / " + std::to_string(r.count().second);
+  return v;
+}
 float g_tabEdges[10] = {};                                       // as last drawn
 
 
@@ -2450,7 +2490,7 @@ void drawPanel(const std::vector<Row> &rows) {
   // The focused row's description sits inside the panel, under the rows (up to two lines).
   const float descPx = 20.f, descLine = 26.f;
   std::vector<std::string> desc = n ? wrapLines(rows[size_t(g_row)].desc, descPx, pw - 48.f, 2) : std::vector<std::string>{};
-  float rowsBottom = 120.f + float(shown) * rowH;
+  float rowsBottom = 120.f + float(shown) * rowH + rowMore(rows, g_row);
   float ph = rowsBottom + (desc.empty() ? 16.f : 20.f + float(desc.size()) * descLine + 14.f);
   panel(px, py, pw, ph);
   // Tabs: L1 [..] R1, the strip squeezed to fit between the two glyphs.
@@ -2468,18 +2508,39 @@ void drawPanel(const std::vector<Row> &rows) {
     text("KEYFRAME", px + pw - 24.f, py + 74.f, Font::Condensed, 18.f, col::Accent, Right);
   }
   themeDivider(px + 24.f, py + 108.f, pw - 48.f);
+  float nextY = py + 116.f;
   for (int i = scroll; i < n && i < scroll + visible; ++i) {
     const Row &r = rows[size_t(i)];
-    float ry = py + 116.f + float(i - scroll) * rowH;
+    const float ry = nextY, more = rowMore(rows, i);
+    nextY += rowH + more;
     bool f = i == g_row;
-    uint32_t tc = row(px + 8.f, ry, pw - 16.f, rowH - 4.f, f);
+    uint32_t tc = row(px + 8.f, ry, pw - 16.f, rowH - 4.f + more, f);
     // Everything stays inside the row: the label gets at most 60% of it, the
     // value what's left (shortened with an ellipsis), so nothing runs out of the panel.
     float inner = pw - 48.f;
     std::string label = fit(r.label, Font::Regular, 22.f, (r.slider || r.value) ? inner * 0.6f : inner);
     float labelW = measure(label, Font::Regular, 22.f);
     text(label, px + 24.f, ry + 6.f, Font::Regular, 22.f, tc);
-    if (r.slider) {
+    if (more > 0.f) { // the second line: On or Off, or the choice, its place in the list and the arrows
+      const float y2 = ry + rowH - 4.f, right = px + pw - 24.f;
+      float x = right;
+      if (r.count) {
+        stepArrow(right - kStepBox, y2, kStepBox, true, tc);
+        stepArrow(right - kStepBox * 2.f - 6.f, y2, kStepBox, false, tc);
+        x = right - kStepBox * 2.f - 6.f - 21.f;
+        const std::string of = std::to_string(r.count().second), at = std::to_string(r.count().first);
+        for (const auto &p : {std::make_pair(of, 1.f), std::make_pair(std::string("/"), 0.5f), std::make_pair(at, 1.f)}) {
+          text(p.first, x, y2 + 1.f, Font::Regular, 20.f, withAlpha(tc, p.second), Right);
+          x -= measure(p.first, Font::Regular, 20.f) + 9.f;
+        }
+      }
+      text(fit(r.value(), Font::Regular, 20.f, x - px - 32.f), px + 24.f, y2 + 1.f, Font::Regular, 20.f, tc);
+    }
+    if (r.toggle) {
+      toggle(px + pw - 24.f, ry + (rowH - 4.f - kSwitchH) * 0.5f, r.toggle());
+    } else if (more > 0.f) {
+      // a stepper's value is on its second line
+    } else if (r.slider) {
       float sw = kSliderW;
       slider(px + pw - 24.f - sw, ry + rowH * 0.5f - 2.f, sw, r.slider(), f);
       float room = inner - sw - 12.f - labelW - 16.f;
@@ -2487,7 +2548,7 @@ void drawPanel(const std::vector<Row> &rows) {
         text(fit(r.value(), Font::Regular, 20.f, room), px + pw - 36.f - sw, ry + 7.f, Font::Regular, 20.f,
              f ? tc : col::TextMed, Right);
     } else if (r.value) {
-      std::string v = r.value();
+      std::string v = valueOf(r, f);
       const char *lt = f && r.adjust ? "\xE2\x80\xB9  " : "", *gt = f && r.adjust ? "  \xE2\x80\xBA" : "";
       float room = inner - labelW - 16.f - measure(std::string(lt) + gt, Font::Regular, 20.f);
       v = std::string(lt) + fit(v, Font::Regular, 20.f, room > 20.f ? room : 20.f) + gt; // < value >
@@ -2501,18 +2562,46 @@ void drawPanel(const std::vector<Row> &rows) {
       text(desc[i], px + 24.f, py + rowsBottom + 18.f + float(i) * descLine, Font::Regular, descPx, col::TextMed);
   }
   if (n > visible) { // more rows than fit
-    float th = float(visible) * rowH;
+    float th = float(visible) * rowH + rowMore(rows, g_row);
     rect(px + pw - 6.f, py + 116.f + th * float(scroll) / float(n), 4.f, th * float(visible) / float(n), withAlpha(col::Text, 0.3f), 2.f);
   }
+}
+
+// ---- Photo Studio's Focus Guide --------------------------------------------------
+// Drawn by the game into the scene, so it must be gone from every picture taken:
+// off outside the paused Camera tab, and for a few frames before a clip's picture.
+bool g_guideUp = false;   // we turned it on
+int g_guideDown = 99;     // ticks since it was last up
+bool g_wantPicture = false;
+bool guideWanted() {
+  return g_focusGuide && g_open && g_screen == Screen::Project && g_tab == 0 && !g_hideUi && !g_playing && !g_wantPicture &&
+         !thumbs::busy() && session::isOpen() && session::pclip() && settingsHere().dof;
+}
+void setGuide(bool on) {
+  static int s_check = 0;
+  if (on != g_guideUp) {
+    if (on) nat::focusGuideStyle();
+    nat::focusGuide(on);
+    g_guideUp = on;
+    s_check = on ? 3 : 0;
+  } else if (s_check && --s_check == 0) {
+    game::log("focus guide: asked for; the game says it is %s", nat::focusGuideOn() ? "on" : "off");
+  }
+  g_guideDown = on ? 0 : std::min(g_guideDown + 1, 99);
 }
 
 // The shot on screen as the project is left, for the menus. A few frames at most.
 void takeProjectPicture() {
   thumbs::drop();
-  if (!thumbs::ask(g_project.path)) return;
   sound::stop();
   session::setInput(false);
-  for (int i = 0; i < 30 && thumbs::busy(); ++i) {
+  bool asked = false;
+  for (int i = 0; i < 33 && (!asked || thumbs::busy()); ++i) {
+    setGuide(false);
+    if (!asked && g_guideDown > 3) {
+      if (!thumbs::ask(g_project.path)) return;
+      asked = true;
+    }
     camdrive::endTick();
     scriptWait(0);
     game::beginTick();
@@ -2592,15 +2681,18 @@ void screenProject() {
     if (moved) followFocus(g_rowScroll, g_row, n, visibleRows(), moved);
     int step = (left() ? -1 : 0) + (right() ? 1 : 0);
     bool act = accept();
+    if (moved || step || act) g_rowOpen = true;
+    if (g_ptr.on && g_ptr.moved) g_rowOpen = false;
     const int fits = visibleRows();
-    if (!g_hideUi && over(kPx, kPy + 116.f, kPw, float(fits) * kRowH) && g_drag == Drag::None) {
+    if (!g_hideUi && over(kPx, kPy + 116.f, kPw, float(fits) * kRowH + rowMore(rows, g_row)) && g_drag == Drag::None) {
       if (int wheel = input::mouseWheel()) {
         g_rowScroll = std::min(std::max(g_rowScroll - wheel, 0), std::max(0, n - fits));
         g_row = std::min(std::max(g_row, g_rowScroll), std::min(n, g_rowScroll + fits) - 1);
       }
-      int i = g_rowScroll + int((g_ptr.y - kPy - 116.f) / kRowH);
-      if (i < n && (g_ptr.moved || g_ptr.pressed)) g_row = i;
-      if (i < n && g_ptr.pressed) {
+      const int i = rowAt(rows, g_ptr.y);
+      const bool open = i >= 0 && rowMore(rows, i) > 0.f; // clicked as it was drawn
+      if (i >= 0 && (g_ptr.moved || g_ptr.pressed)) g_row = i;
+      if (i >= 0 && g_ptr.pressed) {
         const Row &c = rows[size_t(i)];
         const float right = kPx + kPw - 24.f;
         if (c.slider && c.set && g_ptr.x >= right - kSliderW - 10.f) {
@@ -2610,8 +2702,10 @@ void screenProject() {
           act = true;
         } else if (c.adjust && c.slider) {
           if (g_ptr.x >= right - kSliderW - 10.f) step = g_ptr.x < right - kSliderW * (1.f - c.slider()) ? -1 : 1;
+        } else if (open && c.count) { // its two arrows
+          if (g_ptr.x >= right - kStepBox * 2.f - 6.f) step = g_ptr.x < right - kStepBox - 3.f ? -1 : 1;
         } else if (c.adjust && c.value) { // < value >: its left half goes back, its right half on
-          float vw = measure("\xE2\x80\xB9  " + c.value() + "  \xE2\x80\xBA", Font::Regular, 20.f);
+          float vw = measure("\xE2\x80\xB9  " + valueOf(c, true) + "  \xE2\x80\xBA", Font::Regular, 20.f);
           if (g_ptr.x >= right - vw - 12.f) step = g_ptr.x < right - vw * 0.5f ? -1 : 1;
         }
       }
@@ -2921,8 +3015,14 @@ void screenProject() {
     s_openAt = game::now();
   }
   if (game::now() - s_openAt > 1.0 && !g_editCam && g_dissolve.state == Dissolve::None && !thumbs::stamp(pc->path)) {
-    s_openAt = game::now() + 5.0; // not again at once if it fails
-    thumbs::ask(pc->path);
+    g_wantPicture = true; // the guide goes first
+    if (g_guideDown > 3) {
+      g_wantPicture = false;
+      s_openAt = game::now() + 5.0; // not again at once if it fails
+      thumbs::ask(pc->path);
+    }
+  } else {
+    g_wantPicture = false;
   }
   static float shakeOn = -1.f;
   if (fabsf(s.shake - shakeOn) > 0.005f) { // SHAKE_CAM restarts the shake: only on change
@@ -3022,6 +3122,7 @@ void open() {
 
 void close() {
   if (!g_open) return;
+  setGuide(false);
   if (session::isOpen()) {
     keepView();
     g_project.save();
@@ -3123,6 +3224,7 @@ void tick() {
   }
   drawPointer();
   vui::endFrame();
+  setGuide(guideWanted());
   if (g_screen == Screen::Busy) doExport(); // blocks; draws its own frames
 }
 

@@ -94,6 +94,12 @@ void backdrop(float opacity = 1.0f);
 uint32_t row(float x, float y, float w, float h, bool focused, bool enabled = true, float anim = 1.0f);
 // A slider track (3 px, light 30%) with a pink fill; value 0..1.
 void slider(float x, float y, float w, float value, bool focused);
+// The game's switch (128x64 at 4K, here to the row's scale), its right edge at
+// `right`: a pill, pink on and #313131 off, with the knob at the right when on.
+constexpr float kSwitchW = 48.f, kSwitchH = 24.f;
+void toggle(float right, float y, bool on);
+// One of a stepper's two arrows, in a box of the given size.
+void stepArrow(float x, float y, float size, bool forward, uint32_t c);
 // A divider (2 px, light 20%, fading right).
 void divider(float x, float y, float w);
 // The one under a heading: pink, fading right (DIVIDER_THEME_GRADIENT).
