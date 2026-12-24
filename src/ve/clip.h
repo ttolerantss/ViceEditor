@@ -149,6 +149,9 @@ struct PoseSize {
 #pragma pack(pop)
 
 constexpr int16_t kSizeOne = 4096, kSizeAtRest = 0x7FFF; // at rest: the skeleton's own
+// Only in memory (detail.h): this bone keeps what the game gives the stand-in.
+// A position says so by being infinite.
+constexpr int16_t kLiveQ = -32768, kLiveSize = -32768;
 inline int16_t packSize(float v) {
   const float f = v * 4096.f;
   return !(f > -32766.f) ? int16_t(-32766) : (f < 32766.f ? int16_t(f < 0 ? f - 0.5f : f + 0.5f) : int16_t(32766));

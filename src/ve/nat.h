@@ -255,10 +255,21 @@ inline void releaseLightGroup(Entity veh, uint32_t group) { // back to the game'
   vh::invoke<void>(0xE4DD7ADCA161102Bull, veh, group, FALSE, 0, 0);
 }
 // Burnouts. natives.h has SET_VEHICLE_BURNOUT under 0x59D3075D3CDA5945: that one
-// sets another bit. This sets bit 1 at +0xFC, and the query reads bit 2 there.
+// sets another bit (the real one is 0x7DC679BC88D6D0F1). The query reads bit 2 at +0xFC.
 inline bool inBurnout(Entity veh) { return vh::invoke<BOOL>(0x03F9F3B7C0AFD657ull, veh) != 0; }
-inline void setBurnout(Entity veh, bool on) { vh::invoke<void>(0x7DC679BC88D6D0F1ull, veh, on ? TRUE : FALSE); }
-inline void driverAction(Entity ped, Entity veh, int action, int ms) { vh::invoke<void>(0x4CC61ED63BD62311ull, ped, veh, action, ms); }
+// Particle effects. Names are hashes; the pack ("core") must be loaded, and is
+// chosen again before each start.
+inline bool fxLoaded(uint32_t pack) { return vh::invoke<BOOL>(0x6EC70A299A448D0Dull, pack) != 0; }
+inline void fxRequest(uint32_t pack) { vh::invoke<void>(0x43F2B1700D4DCAC4ull, pack); }
+inline int fxOnEntity(uint32_t pack, uint32_t fx, Entity e, const Vector3 &offset, float scale) {
+  vh::invoke<void>(0x3DCB22ED5EF24F80ull, pack);
+  return vh::invoke<int>(0x5841BD5608DDAE5Full, fx, e, offset, game::vec(0, 0, 0), scale, FALSE, FALSE, FALSE, FALSE, 0);
+}
+inline bool fxExists(int fx) { return vh::invoke<BOOL>(0x9E1770D5622A500Aull, fx) != 0; }
+inline void fxStop(int fx) { vh::invoke<void>(0xF774ECC4DD68F0C5ull, fx, FALSE); }
+inline void fxEvolve(int fx, uint32_t evo, float v) { vh::invoke<void>(0x4F05327FC98B0C76ull, fx, evo, v, FALSE); }
+inline int boneNamed(Entity e, uint32_t name) { return vh::invoke<int>(0x3893EDB145357016ull, e, name); }
+inline Vector3 bonePosition(Entity e, int bone) { return vh::invoke<Vector3>(0xCB97E35A7D305AF1ull, e, bone); }
 inline bool engineRunning(Entity veh) { return vh::invoke<BOOL>(0xD33613CFE552CF8Aull, veh) != 0; }
 
 // ---- Ped looks (outfit collections; VISE docs/re-deep/wardrobe-ped-models
@@ -386,6 +397,8 @@ inline void blockGameplayThisFrame() {
 
 // ---- Camera ----
 inline void camMotionBlur(int cam, float v) { vh::invoke<void>(0x9BE7E061BA0276ECull, cam, v); }
+// Undoes _SET_CAM_DOF_PARAMS: the camera keeps those until told.
+inline void camDofClear(int cam) { vh::invoke<void>(0x2CF00221E03938D8ull, cam); }
 inline void camFocusDistance(int cam, float m) { vh::invoke<void>(0xE48A98CDEE0CD449ull, cam, m); }
 inline void camNearClip(int cam, float m) { vh::invoke<void>(0x8D59EC9B56DBFD7Dull, cam, m); }
 inline void camFarClip(int cam, float m) { vh::invoke<void>(0x09CFDEEEA1CD7E84ull, cam, m); }

@@ -129,6 +129,8 @@ void apply(const Settings &s, int cam) {
       alignas(16) float dofp[8] = {fmaxf(0.05f, s.focusDistance - spread), s.focusDistance, s.focusDistance + spread,
                                    s.focusDistance + spread * 4.f, 1.0f, 0, 0, 0};
       vh::invoke<void>(0x0B0E404D1B486BA1ull, cam, reinterpret_cast<uint64_t>(dofp));
+    } else {
+      nat::camDofClear(cam); // or the last blur stays on for every keyframe after it
     }
     nat::camMotionBlur(cam, s.shutter);
   }

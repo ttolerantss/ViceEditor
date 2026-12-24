@@ -49,9 +49,10 @@ struct Actor {
   std::vector<float> steer;  // vehicles: steering at each clip frame, smoothed
   std::vector<float> travel; // vehicles: metres rolled forward by each clip frame (wheel angle)
   // Vehicles: each wheel as recorded, where the clip has it (the player's car).
-  struct Wheels { float t, angle[wheels::kMaxWheels], spin[wheels::kMaxWheels]; bool burnout; };
+  struct Wheels { float t, angle[wheels::kMaxWheels], spin[wheels::kMaxWheels]; };
   std::vector<Wheels> wheel;
-  bool burning = false;      // doing a burnout: the game's own physics has the car
+  struct Smoke { int fx = 0; int tries = 0; ULONGLONG next = 0; };
+  Smoke smoke[4];            // vehicles: from each wheel that spins faster than it rolls
   bool comesIn = false, goesOut = false; // vehicles: drove into / out of the recorded area on a straight course
   bool shown = false;        // vehicles: placed this tick
   std::vector<climb::Climb> climbs; // peds: getting in and out of vehicles
@@ -128,7 +129,6 @@ void applyVehicleState(Actor &a, const ClipEvent &e, const ClipEvent *next, floa
 void breakGlass(Actor &a) {
   if (!a.glass && a.glassTick < 0) return;
   auto solid = [&](bool on) {
-    if (a.burning) return; // solid already, and stays so
     ENTITY::SET_ENTITY_COMPLETELY_DISABLE_COLLISION(a.handle, on ? TRUE : FALSE, TRUE);
     nat::collision(a.handle, on);
   };
@@ -328,7 +328,8 @@ void blendPose(const PoseFrame &a, const PoseFrame &b, float k, PoseFrame &out) 
   out.sizes.resize(sized ? n : 0);
   for (size_t i = 0; i < out.sizes.size(); ++i) {
     const PoseSize &x = a.sizes[i], &y = b.sizes[i];
-    const bool rest = x.s[0] == kSizeAtRest || y.s[0] == kSizeAtRest;
+    auto set = [](const PoseSize &z) { return z.s[0] != kSizeAtRest && z.s[0] != kLiveSize; };
+    const bool rest = !set(x) || !set(y);
     for (int c = 0; c < 3; ++c)
       out.sizes[i].s[c] = rest ? (k < 0.5f ? x : y).s[c] : int16_t(lrintf(lerp(float(x.s[c]), float(y.s[c]), k)));
   }
@@ -336,8 +337,8 @@ void blendPose(const PoseFrame &a, const PoseFrame &b, float k, PoseFrame &out) 
     const PoseBone &x = a.bones[i], &y = b.bones[i];
     // At rest in one of the two (a zero rotation, no position): the nearer one as it is.
     const PoseBone &near_ = k < 0.5f ? x : y;
-    auto zero = [](const PoseBone &p) { return !p.q[0] && !p.q[1] && !p.q[2] && !p.q[3]; };
-    const bool restQ = zero(x) || zero(y), restT = std::isnan(x.t[0]) || std::isnan(y.t[0]);
+    auto zero = [](const PoseBone &p) { return p.q[0] == kLiveQ || (!p.q[0] && !p.q[1] && !p.q[2] && !p.q[3]); };
+    const bool restQ = zero(x) || zero(y), restT = !std::isfinite(x.t[0]) || !std::isfinite(y.t[0]);
     if (restQ) memcpy(out.bones[i].q, near_.q, sizeof(near_.q));
     if (restT) memcpy(out.bones[i].t, near_.t, sizeof(near_.t));
     float qa[4], qb[4];
@@ -907,19 +908,59 @@ void dressAgain(Stage &st) {
   if (again) game::log("replay: clothes put on again for %d people (%d had lost some)", again, bare);
 }
 
-// The car handed to the game's physics (a burnout: wheels, smoke, sound and tyre
-// marks are the game's own then) or taken back to be placed.
-void burnout(Actor &a, bool on) {
-  if (a.burning == on || !nat::exists(a.handle)) return;
-  a.burning = on;
-  ENTITY::SET_ENTITY_COMPLETELY_DISABLE_COLLISION(a.handle, on ? TRUE : FALSE, TRUE);
-  nat::collision(a.handle, on);
-  nat::gravity(a.handle, on);
-  nat::setBurnout(a.handle, on);
-  Entity driver = nat::pedInSeat(a.handle, -1);
-  if (nat::exists(driver)) nat::driverAction(driver, a.handle, on ? 30 : 27, on ? 60000 : 1); // brake and throttle together; let go
-  static int s_logged = 0;
-  if (s_logged++ < 12) game::log("replay: car %u burnout %s", a.id, on ? "on" : "off");
+// Smoke from wheels that spin faster than the car rolls: burnouts, wheelspin.
+// The game was asked to do burnouts itself (its physics, brake and throttle held
+// together) and in spam.mp4 did nothing: still wheels, no smoke. So the wheels
+// turn as recorded, and this is the effect its own wheels use on hard ground
+// (data/effects/vfxwheelinfo).
+void noSmoke(Actor &a) {
+  for (Actor::Smoke &s : a.smoke) {
+    if (s.fx) nat::fxStop(s.fx); // what is in the air drifts off
+    s = Actor::Smoke();
+  }
+}
+
+void smokeWheels(Actor &a, const float *spin, float ground, bool playing) {
+  static const bool s_on = paths::iniInt("TyreSmoke", 1) == 1;
+  static const char *const kBones[4] = {"wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"};
+  if (!s_on || !playing) return noSmoke(a);
+  const uint32_t core = nat::joaat("core");
+  if (!nat::fxLoaded(core)) return nat::fxRequest(core); // asked for ahead of the first spin
+  const float r = wheels::radius(a.handle);
+  for (int i = 0; i < 4; ++i) {
+    Actor::Smoke &s = a.smoke[i];
+    const float slip = r > 0.f ? fabsf(spin[i]) * r - ground : 0.f; // m/s of tyre over the road
+    if (slip < (s.fx ? 3.f : 6.f)) {
+      if (s.fx) nat::fxStop(s.fx);
+      s.fx = 0;
+      continue;
+    }
+    if (s.fx && !nat::fxExists(s.fx)) s.fx = 0;
+    if (!s.fx) {
+      if (s.tries >= 5 || GetTickCount64() < s.next) continue;
+      ++s.tries;
+      s.next = GetTickCount64() + 500;
+      const int bone = nat::boneNamed(a.handle, nat::joaat(kBones[i]));
+      if (bone < 0) continue;
+      // Where the tyre meets the road, on the car's own axes.
+      const Vector3 at = nat::bonePosition(a.handle, bone), o = game::localToWorld(a.handle, game::vec(0, 0, 0));
+      float l[3];
+      for (int k = 0; k < 3; ++k) {
+        const Vector3 e = game::localToWorld(a.handle, game::vec(k == 0 ? 1.f : 0.f, k == 1 ? 1.f : 0.f, k == 2 ? 1.f : 0.f));
+        l[k] = (e.x - o.x) * (at.x - o.x) + (e.y - o.y) * (at.y - o.y) + (e.z - o.z) * (at.z - o.z);
+      }
+      if (!(fabsf(l[0]) < 3.f && fabsf(l[1]) < 8.f && fabsf(l[2]) < 3.f)) continue; // not on this car
+      s.fx = nat::fxOnEntity(core, nat::joaat("wheel_burnout_hard"), a.handle, game::vec(l[0], l[1], l[2] - r), 1.f);
+      static int s_logged = 0;
+      if (s_logged++ < 12)
+        game::log("replay: car %u wheel %d slips %.1f m/s, smoke %d at %.2f %.2f %.2f", a.id, i, slip, s.fx, l[0], l[1], l[2] - r);
+    }
+    if (s.fx) {
+      s.tries = 0;
+      const float much = fminf(1.f, slip / 15.f); // the inputs its effects go by; ones it doesn't have do nothing
+      for (const char *evo : {"speed", "temperature", "burnout", "slip"}) nat::fxEvolve(s.fx, nat::joaat(evo), much);
+    }
+  }
 }
 
 void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
@@ -1044,7 +1085,6 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
         if (e.kind == kEvWheels && e.entity == a.id) {
           Actor::Wheels w;
           w.t = e.t;
-          w.burnout = (e.flags & 1) != 0;
           for (int k = 0; k < wheels::kMaxWheels; ++k) {
             w.spin[k] = e.v[k];
             if (!a.wheel.empty()) angle[k] -= 0.5f * (e.v[k] + a.wheel.back().spin[k]) * (e.t - a.wheel.back().t);
@@ -1161,7 +1201,7 @@ void deactivate(Stage &st) {
     if (a.poseSlot >= 0) pose::undrive(a.poseSlot);
     a.poseSlot = -1;
     a.inVehicle = false;
-    burnout(a, false);
+    noSmoke(a);
     if (a.spawned && a.kind == EntityKind::Vehicle && (a.damage & 0x00FFFFFFu) && nat::exists(a.handle))
       nat::vehicleFixed(a.handle); // it may play in the next clip too
     a.damage = 0;
@@ -1710,7 +1750,7 @@ void apply(float t, bool playing) {
     else playervis::hide(player);
     a.shown = present;
     if (!present) {
-      burnout(a, false);
+      noSmoke(a);
       continue;
     }
 
@@ -1809,8 +1849,6 @@ void apply(float t, bool playing) {
       p.y += b.a->vel[1] * beyond;
       p.z += b.a->vel[2] * beyond;
     }
-    // A burnout on the spot, as recorded: the game does it, and the car is only
-    // put back when it creeps away from where it was.
     const Actor::Wheels *wa = nullptr, *wb = nullptr;
     float wk = 0.f;
     if (!a.wheel.empty()) {
@@ -1820,21 +1858,8 @@ void apply(float t, bool playing) {
       if (fabsf(wa->t - t) > 0.3f && fabsf(wb->t - t) > 0.3f) wa = wb = nullptr; // nobody drove it then
       else wk = wb->t > wa->t ? fminf(1.f, fmaxf(0.f, (t - wa->t) / (wb->t - wa->t))) : 0.f;
     }
-    if (a.kind == EntityKind::Vehicle) {
-      const float speed2 = b.a->vel[0] * b.a->vel[0] + b.a->vel[1] * b.a->vel[1];
-      burnout(a, playing && wa && wa->burnout && speed2 < 2.25f);
-    }
-    bool place = true;
-    if (a.burning) {
-      Vector3 is = nat::coords(a.handle);
-      const float dx = is.x - p.x, dy = is.y - p.y, dz = is.z - p.z;
-      const float turned = fmodf(game::rotationDeg(a.handle).z - lerpAngle(b.a->rot[2], b.b->rot[2], b.k) + 540.f, 360.f) - 180.f;
-      place = dx * dx + dy * dy > 0.0625f || fabsf(dz) > 0.4f || fabsf(turned) > 4.f;
-    }
-    if (place) {
-      nat::setCoords(a.handle, p);
-      nat::setRotation(a.handle, r);
-    }
+    nat::setCoords(a.handle, p);
+    nat::setRotation(a.handle, r);
     if (logNow && logged < 3) {
       ++logged;
       Vector3 now = nat::coords(a.handle);
@@ -1846,8 +1871,8 @@ void apply(float t, bool playing) {
     Vector3 v = playing ? game::vec(lerp(b.a->vel[0], b.b->vel[0], b.k), lerp(b.a->vel[1], b.b->vel[1], b.k),
                                     lerp(b.a->vel[2], b.b->vel[2], b.k))
                         : game::vec(0, 0, 0);
-    if (!a.burning || place) nat::setVelocity(a.handle, v);
-    if (a.kind == EntityKind::Vehicle && !a.burning && a.travel.size() == clip.frames.size()) {
+    nat::setVelocity(a.handle, v);
+    if (a.kind == EntityKind::Vehicle && a.travel.size() == clip.frames.size()) {
       size_t f = clip.frameAt(t), g = f + 1 < a.travel.size() ? f + 1 : f;
       float t0 = clip.frames[f].t, t1 = clip.frames[g].t, k = t1 > t0 ? fminf(1.f, fmaxf(0.f, (t - t0) / (t1 - t0))) : 0.f;
       Vector3 fw = forwardOf(b.a->rot);
@@ -1860,7 +1885,9 @@ void apply(float t, bool playing) {
           spin[i] = playing ? lerp(wa->spin[i], wb->spin[i], wk) : 0.f;
         }
         wheels::setEach(a.handle, angle, spin);
+        smokeWheels(a, spin, sqrtf(v.x * v.x + v.y * v.y), playing);
       } else {
+        noSmoke(a);
         wheels::set(a.handle, lerp(a.travel[f], a.travel[g], k) + beyond * ahead, ahead);
       }
     }

@@ -1,8 +1,10 @@
 // ViceEditor - one clip of a project, staged and shown (see session.h).
 #include "session.h"
 #include "camera.h"
+#include "detail.h"
 #include "effects.h"
 #include "nat.h"
+#include "paths.h"
 #include "playervis.h"
 #include "replay.h"
 #include "sound.h"
@@ -77,6 +79,13 @@ std::vector<const Clip *> readMissing(const Project &p) {
     if (!loadClip(pc.path, *c)) {
       game::log("session: can't read %s", pc.path.c_str());
       c->frames.clear();
+    }
+    if (paths::iniInt("FillBones", 1) == 1) {
+      const ULONGLONG from = GetTickCount64();
+      const detail::Tally d = detail::fill(*c);
+      if (d.people)
+        game::log("session: %d people were recorded in little detail for a while (%d poses): %zu bones filled in, %zu left to the game, %llu ms",
+                  d.people, d.frames, d.filled, d.live, GetTickCount64() - from);
     }
     list.push_back(c.get());
     g_paths.push_back(pc.path);

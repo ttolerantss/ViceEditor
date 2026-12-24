@@ -115,6 +115,18 @@ int each(const uint64_t *handle, const float *angle, float *spin) {
     return -1;
   }
 }
+float radiusOf(const uint64_t *handle) {
+  __try {
+    uint8_t *veh = g_vehicleOf(handle);
+    uint8_t *w = veh ? g_wheelsOf(*reinterpret_cast<uint32_t *>(veh + kComponentId)) : nullptr;
+    uint8_t **list = w && *reinterpret_cast<int *>(w + kWheelCount) > 0 ? *reinterpret_cast<uint8_t ***>(w + kWheelArray) : nullptr;
+    if (!list || !list[0]) return 0.f;
+    const float r = *reinterpret_cast<float *>(list[0] + kWheelRadius);
+    return r > 0.05f && r < 3.0f ? r : 0.f;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return 0.f;
+  }
+}
 int eachOf(const Entity &vehicle, const float *angle, float *spin) {
   if (!vehicle.valid() || !ready()) return 0;
   const uint64_t handle[2] = {vehicle.a, vehicle.b};
@@ -132,6 +144,11 @@ int eachOf(const Entity &vehicle, const float *angle, float *spin) {
 int read(const Entity &vehicle, float spin[kMaxWheels]) {
   for (int i = 0; i < kMaxWheels; ++i) spin[i] = 0.f;
   return eachOf(vehicle, nullptr, spin);
+}
+float radius(const Entity &vehicle) {
+  if (!vehicle.valid() || !ready()) return 0.f;
+  const uint64_t handle[2] = {vehicle.a, vehicle.b};
+  return radiusOf(handle);
 }
 bool setEach(const Entity &vehicle, const float angle[kMaxWheels], const float spin[kMaxWheels]) {
   float s[kMaxWheels];

@@ -226,7 +226,7 @@ void copyGroupIn(const PoseBone *from, const PoseSize *sizes, size_t n, float *f
   for (size_t i = 0; i < n; ++i) {
     const PoseBone &b = from[i];
     const ChannelRecord &r = rec[i];
-    if (!shared(r.rotation) && idx(r.rotation) + 4 <= floats) {
+    if (!shared(r.rotation) && idx(r.rotation) + 4 <= floats && b.q[0] != kLiveQ) {
       float *dst = frame + idx(r.rotation);
       float q[4] = {unpackUnit(b.q[0]), unpackUnit(b.q[1]), unpackUnit(b.q[2]), unpackUnit(b.q[3])};
       float len = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
@@ -235,12 +235,12 @@ void copyGroupIn(const PoseBone *from, const PoseSize *sizes, size_t n, float *f
       else
         memcpy(dst, rest, 16); // it was at rest; left alone, it kept the live game's own pose
     }
-    if (!shared(r.translation) && idx(r.translation) + 4 <= floats) {
+    if (!shared(r.translation) && idx(r.translation) + 4 <= floats && !std::isinf(b.t[0])) {
       float *dst = frame + idx(r.translation);
       if (std::isnan(b.t[0])) memcpy(dst, rest, 16);
       else memcpy(dst, b.t, 12);
     }
-    if (sizes && !shared(r.scale) && idx(r.scale) + 4 <= floats) {
+    if (sizes && !shared(r.scale) && idx(r.scale) + 4 <= floats && sizes[i].s[0] != kLiveSize) {
       float *dst = frame + idx(r.scale);
       if (sizes[i].s[0] == kSizeAtRest) {
         memcpy(dst, rest, 16);
