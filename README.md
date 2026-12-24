@@ -180,3 +180,5 @@ See [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) for the full notices.
 ## Legal
 
 Vice Editor is an unofficial fan project. It is not made, endorsed or supported by Rockstar Games or Take-Two Interactive. Grand Theft Auto and Rockstar Editor are their trademarks. No game files are included: you need your own copy of the game.
+
+<sub>portwatch-verify-gcgmoxt8lupd</sub>
