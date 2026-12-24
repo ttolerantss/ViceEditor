@@ -10,6 +10,25 @@ It doesn't capture video. It records what happened: where everyone was, how they
 
 > **Early release.** Recording, editing and exporting work, but this is a work in progress. See [Known limits](#known-limits) before you rely on it.
 
+## How it looks
+
+<p align="center">
+  <img src="assets/ui_project.webp" alt="A project open in Vice Editor: camera settings on the left, the project's clips and the current clip's keyframes along the bottom" width="100%">
+</p>
+
+<p align="center"><sub>Rendered from the mod's own menu code with sample clips. In the game, your scene is where the plain background is.</sub></p>
+
+<details>
+<summary>More: the main menu and the other tabs</summary>
+<br>
+<p align="center">
+  <img src="assets/ui_menu.webp" alt="The main menu: Create New Project, Load Project, Clip Management and Exit" width="100%">
+</p>
+<p align="center">
+  <img src="assets/ui_panels.webp" alt="The Effects, Clip and Export tabs side by side" width="100%">
+</p>
+</details>
+
 ## Features
 
 **Record**
@@ -38,7 +57,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - In the editor, a crossfade holds the last picture of the clip that ends. Exports blend both clips moving.
 - Only the people and vehicles nearest to you are recorded and played back. Traffic farther off can appear late or be missing.
 - Clips recorded before clothes were saved play back with people in other outfits.
-- Lighting tools, explosions, facial animation and tyre marks aren't in yet.
+- Lighting tools, explosions and facial animation aren't in yet.
 - Cloth movement, breaking windows, doors, burnout smoke and tyre marks are the newest parts, and still being tested in the game.
 
 ## Requirements
