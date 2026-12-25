@@ -2,6 +2,14 @@
   <img src="assets/hero.webp" alt="Vice Editor" width="100%">
 </p>
 
+<p align="center">
+  <a href="https://github.com/ttolerantss/ViceEditor/releases/latest"><img src="https://img.shields.io/github/v/release/ttolerantss/ViceEditor?style=flat-square&amp;label=release&amp;color=ff8ab5&amp;labelColor=1b1829" alt="Latest release"></a>
+  <a href="https://github.com/ttolerantss/ViceEditor/releases"><img src="https://img.shields.io/github/downloads/ttolerantss/ViceEditor/ViceEditor.asi?style=flat-square&amp;label=downloads&amp;color=5fae6e&amp;labelColor=1b1829" alt="Downloads"></a>
+  <a href="#known-limits"><img src="https://img.shields.io/badge/GTA%20VI-1.0.2.1-7a45c4?style=flat-square&amp;labelColor=1b1829" alt="GTA VI 1.0.2.1"></a>
+  <a href="https://github.com/letilav0/VISE"><img src="https://img.shields.io/badge/VISE-0.9.5%2B-2a7fff?style=flat-square&amp;labelColor=1b1829" alt="VISE 0.9.5 or later"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-efb73e?style=flat-square&amp;labelColor=1b1829" alt="MIT license"></a>
+</p>
+
 # Vice Editor
 
 **Record your game, then direct it.** Vice Editor is a clip recorder and video editor for the PC-playable build of GTA VI, in the spirit of the Rockstar Editor.
