@@ -485,6 +485,11 @@ void screenMain() {
   }
   infoPanel(px, by, W() - px - 96.f, 520.f, items[g_focus], body);
   messageLine(px, by + 540.f);
+  static const std::string s_vise = logfile::viseRelease();
+  if (updates::isNewer(VICEEDITOR_NEEDS_VISE, s_vise)) {
+    text("Your VISE is out of date (" + s_vise + ")", bx, H() - 288.f, Font::Bold, 24.f, col::Accent);
+    text("ViceEditor needs VISE " VICEEDITOR_NEEDS_VISE " or later. Some things may not work until you update it.", bx, H() - 254.f, Font::Regular, 20.f, col::TextMed);
+  }
   const std::string newer = updates::newer();
   if (!newer.empty()) {
     text("Update available: " + newer, bx, H() - 204.f, Font::Bold, 24.f, col::Accent);

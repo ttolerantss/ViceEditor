@@ -151,6 +151,8 @@ Vice Editor keeps a log at `plugins\ViceEditor\ViceEditor.log`. It starts a new 
 
 Open an [issue](https://github.com/ttolerantss/ViceEditor/issues) with the log, what you did and what happened. Windows user names are left out of the log. Clip and project names, and any other folder names, are not. Nothing is ever sent for you.
 
+If an export stops with a "Frame grab failed" message, turn off frame generation, restart the game and try again, and send the log.
+
 If the game crashes, Vice Editor tries to write down what failed and in which file. Some crashes close the game too fast for that. For those, send `vise.log` from the `VODKA` folder too, but check it for your name first.
 
 <details>

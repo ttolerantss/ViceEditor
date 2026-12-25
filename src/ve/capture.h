@@ -2,9 +2,10 @@
 //
 // Hooks IDXGISwapChain::Present / Present1 and ID3D12CommandQueue::
 // ExecuteCommandLists through their vtables (found on a throwaway device and
-// swapchain). ExecuteCommandLists tells us the game's direct queue; at Present
-// the current back buffer is copied to a readback buffer on that queue and
-// converted to 8-bit RGBA. Written for ViceEditor; the approach is the usual
+// swapchain). At Present the current back buffer is copied to a readback buffer, on
+// the queue the swap chain presents on, and converted to 8-bit RGBA. A copy that
+// stalls is left behind and tried again on another of the game's queues, which
+// ExecuteCommandLists tells us. Written for ViceEditor; the approach is the usual
 // one (ViceCam uses it too) but no code is taken from it.
 //
 // The grab happens before the call goes on to the rest of the Present chain,

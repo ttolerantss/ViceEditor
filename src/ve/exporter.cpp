@@ -253,6 +253,7 @@ bool run(Project &p, const Options &o, const std::string &path, void (*progress)
   camdrive::suspend(true); // exact camera poses per frame, as Simple Camera's renderer does
   bool ok = runInner(p, o, path, progress, error);
   camdrive::suspend(false);
+  game::log("export: %s", ok ? "finished" : error && !error->empty() ? error->c_str() : "failed");
   return ok;
 }
 
@@ -486,11 +487,13 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
         grabbing = true;
         step("Rendering"); // one frame with no progress screen before the grab
         capture::request();
-        int guard = 0;
-        while (!capture::done() && !cancelled && ++guard < 600) step("Rendering");
+        const double asked = game::now(); // time enough for a few stalled copies
+        while (!capture::done() && !cancelled && game::now() - asked < 15.0) step("Rendering");
         grabbing = false;
         if (!capture::ok()) {
-          if (error) *error = std::string("Frame grab failed: ") + capture::lastError();
+          const bool none = !capture::done();
+          if (none) capture::cancel();
+          if (error) *error = std::string("Frame grab failed: ") + (none ? "no picture came in 15 s" : capture::lastError());
           failed = true;
           break;
         }

@@ -46,17 +46,6 @@ void open() {
                        nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 }
 
-std::string viseRelease() { // from the bundle's manifest, beside the plugins folder
-  char buf[1024] = "";
-  FILE *f = nullptr;
-  if (fopen_s(&f, (std::string(game::pluginDir()) + "..\\vise-bundle.json").c_str(), "rb") || !f) return "unknown";
-  buf[fread(buf, 1, sizeof(buf) - 1, f)] = 0;
-  fclose(f);
-  char v[32] = "";
-  const char *p = strstr(buf, "\"version\"");
-  return p && sscanf_s(p, "\"version\" : \"%31[0-9A-Za-z.+-]\"", v, unsigned(sizeof(v))) == 1 ? v : "unknown";
-}
-
 // ---- Errors. No allocation and no C++ library locks from here on: the thread
 // that failed may hold them.
 
@@ -173,6 +162,17 @@ LONG WINAPI onCrash(EXCEPTION_POINTERS *e) {
 }
 
 } // namespace
+
+std::string viseRelease() { // from the bundle's manifest, beside the plugins folder
+  char buf[1024] = "";
+  FILE *f = nullptr;
+  if (fopen_s(&f, (std::string(game::pluginDir()) + "..\\vise-bundle.json").c_str(), "rb") || !f) return "unknown";
+  buf[fread(buf, 1, sizeof(buf) - 1, f)] = 0;
+  fclose(f);
+  char v[32] = "";
+  const char *p = strstr(buf, "\"version\"");
+  return p && sscanf_s(p, "\"version\" : \"%31[0-9A-Za-z.+-]\"", v, unsigned(sizeof(v))) == 1 ? v : "unknown";
+}
 
 std::string withoutUser(const std::string &s) {
   std::string out;

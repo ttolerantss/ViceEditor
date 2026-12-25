@@ -17,6 +17,7 @@ void watch();   // on the script thread
 void unwatch(); // before the plugin goes
 void doing(const char *what); // what the mod is busy with; a literal
 
+std::string viseRelease(); // "0.9.8", or "unknown"
 std::string withoutUser(const std::string &s); // C:\Users\<user>\... ; for testing
 
 } // namespace logfile
