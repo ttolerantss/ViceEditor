@@ -35,6 +35,8 @@ const Item kSettings[] = {
     {"ReplayShots", "1", "Fire recorded shots again on playback (1 on, 0 off)"},
     {"ShotsHitPeople", "1", "People can be hit by those shots (1 on, 0 off)"},
     {"FillBones", "1", "Fill in clothes and faces of people the game animated in little detail (1 on, 0 off)"},
+    {"DetailScale", "2", "How much farther people and cars keep their detail while paused and in exports (1 = as in the game, up to 4)"},
+    {"StagingSeconds", "60", "Longest time spent placing passers-by and traffic for each clip when a project opens"},
     {"TyreSmoke", "1", "Smoke from wheels that spin faster than the car rolls (1 on, 0 off)"},
     {"TyreMarkWidth", "24", "Tyre marks from sliding wheels: their width in cm (0 = none)"},
     {"BoneSizes", "1", "Play back the recorded sizes of muscles and clothes (1 on, 0 off)"},

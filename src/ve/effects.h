@@ -9,7 +9,7 @@
 // from the game's own value by the filter intensity.
 //
 // Camera-side settings (focus, aperture, shutter, shake) go to the script
-// camera: _SET_CAM_FOCUS_DISTANCE / _SET_CAM_DOF_PARAMS, SET_CAM_MOTION_BLUR_STRENGTH, SHAKE_CAM.
+// camera: _SET_CAM_FOCUS_DISTANCE / _SET_CAM_DOF_PARAMS, SET_CAM_MOTION_BLUR_STRENGTH. Shake: shake.h.
 #pragma once
 #include "project.h"
 

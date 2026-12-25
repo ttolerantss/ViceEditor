@@ -30,7 +30,8 @@ struct Actor {
   bool lost = false;      // gone, and couldn't be made again
   int poseSlot = -1;      // driven only while its clip is active
   uint64_t poseState = 0; // the pose state that slot drives
-  int poseCheck = 0;      // ticks until it is looked up again (seated peds)
+  int poseCheck = 0;      // ticks until it is looked up again
+  bool slides = false;    // peds: walked about, but no movement was recorded: not shown
   ULONGLONG engineAt = 0; // vehicles: when the engine was last switched
   int engineSet = 0;      // and how often
   bool inVehicle = false;
@@ -399,6 +400,21 @@ bool taken(const Entity &e) {
 // lists, which only see a short way; a car made 400 m down the recorded
 // route was never found. Once found, it is moved to its recorded place.
 int g_spawnSeq = 0;
+// A model that wouldn't load or appear isn't waited for again: at up to 13 s
+// each, a few of them held the loading page for a minute.
+std::vector<uint64_t> g_badModels, g_noShows;
+bool badModel(uint64_t m) { return std::find(g_badModels.begin(), g_badModels.end(), m) != g_badModels.end(); }
+bool giveUp(uint64_t m, const char *why, bool atOnce = true) {
+  if (!atOnce && std::find(g_noShows.begin(), g_noShows.end(), m) == g_noShows.end()) { // it may have been the place
+    g_noShows.push_back(m);
+    game::log("replay: model %llX %s", (unsigned long long)m, why);
+    return false;
+  }
+  g_badModels.push_back(m);
+  game::log("replay: model %llX %s; left out from here on", (unsigned long long)m, why);
+  return false;
+}
+ULONGLONG g_stageBy = 0; // passers-by and traffic only until then
 Vector3 spawnPointNearPlayer() {
   Entity player = game::playerPed();
   Vector3 p = nat::coords(player);
@@ -420,7 +436,8 @@ bool loadModel(uint64_t model) {
 // VISE::_CREATE_PED queues a ped with no handle; find it next to the spot by model.
 bool spawnStandInPed(uint64_t model, const Vector3 &target, float headingDeg, Entity *out) {
   *out = Entity{};
-  if (!loadModel(model)) return false;
+  if (badModel(model)) return false;
+  if (!loadModel(model)) return giveUp(model, "didn't load");
   Vector3 pos = spawnPointNearPlayer();
   ULONGLONG until = GetTickCount64() + 3000;
   std::vector<Entity> before; // those already here are the game's own (see spawnStandInVehicle)
@@ -451,8 +468,7 @@ bool spawnStandInPed(uint64_t model, const Vector3 &target, float headingDeg, En
       return true;
     }
   }
-  game::log("replay: a stand-in ped never showed up beside the player");
-  return false;
+  return giveUp(model, "never showed up beside the player", false);
 }
 
 // VISE::_CREATE_VEHICLE, then the car found among the vehicles near the
@@ -460,7 +476,8 @@ bool spawnStandInPed(uint64_t model, const Vector3 &target, float headingDeg, En
 // game (null read), and the game fell over soon after.
 bool spawnStandInVehicle(uint64_t model, const Vector3 &target, float headingDeg, Entity *out) {
   *out = Entity{};
-  if (!loadModel(model)) return false;
+  if (badModel(model)) return false;
+  if (!loadModel(model)) return giveUp(model, "didn't load");
   Vector3 pos = spawnPointNearPlayer();
   ULONGLONG until = GetTickCount64() + 3000;
   float heading = game::rotToGame(0.f, 0.f, headingDeg).z;
@@ -494,8 +511,7 @@ bool spawnStandInVehicle(uint64_t model, const Vector3 &target, float headingDeg
       return true;
     }
   }
-  game::log("replay: a stand-in car never showed up beside the player");
-  return false;
+  return giveUp(model, "never showed up beside the player", false);
 }
 
 void makeActor(Entity e, bool isPed, bool claim = true) {
@@ -605,6 +621,28 @@ std::vector<Entity> reusable(const Stage &st) {
   return out;
 }
 
+// People who walked about without any movement recorded (clips from before 0.1.3
+// lose them once 32 people are in sight). They would slide around like dummies.
+// A clip with nobody's movement at all is left as it is.
+std::vector<bool> slidersOf(const Clip &clip, bool forGood = false) { // forGood: leave out those who also ride
+  std::vector<bool> out(clip.entities.size(), false);
+  bool any = false; // in a car at some time: kept, or it would have no driver
+  std::vector<bool> rides(out.size(), false);
+  for (const ClipEntity &ce : clip.entities) any |= ce.poseBones != 0;
+  if (!any) return out;
+  for (const ClipFrame &f : clip.frames)
+    for (const Sample &s : f.samples)
+      if (s.entity < out.size() && EntityKind(clip.entities[s.entity].kind) == EntityKind::Ped && !clip.entities[s.entity].poseBones &&
+          !(s.flags & kSampleInVehicle) && s.vel[0] * s.vel[0] + s.vel[1] * s.vel[1] > 0.25f)
+        out[s.entity] = true;
+      else if (s.entity < out.size() && (s.flags & kSampleInVehicle))
+        rides[s.entity] = true;
+  if (forGood)
+    for (size_t i = 0; i < out.size(); ++i)
+      if (rides[i]) out[i] = false;
+  return out;
+}
+
 // Which recorded peds and vehicles get a stand-in. Every spawn costs a slot
 // in the game's entity pools, and a clip can hold hundreds of passers-by (the
 // recorder keeps all it saw), so only those that came closest to the
@@ -635,6 +673,9 @@ std::vector<bool> chooseStandIns(const Clip &clip, const std::vector<Entity> &re
     if (k == EntityKind::Ped) peds.push_back(i);
     else if (k == EntityKind::Vehicle) vehs.push_back(i);
   }
+  // No stand-ins spent on people who won't be shown.
+  const std::vector<bool> slides = slidersOf(clip, true);
+  peds.erase(std::remove_if(peds.begin(), peds.end(), [&](size_t i) { return slides[i]; }), peds.end());
   // Drivers go with their cars, or those would drive themselves.
   for (size_t f = 0; f < clip.frames.size(); f += 5)
     for (const Sample &sm : clip.frames[f].samples)
@@ -1029,12 +1070,16 @@ void smokeWheels(Actor &a, const float *spin, float ground, bool playing) {
   static const bool s_on = paths::iniInt("TyreSmoke", 1) == 1;
   if (!s_on || !playing) return noSmoke(a);
   const uint32_t core = nat::joaat("core");
-  if (!nat::fxLoaded(core)) return nat::fxRequest(core); // asked for ahead of the first spin
+  if (!nat::fxLoaded(core)) { // asked for ahead of the first spin
+    static int s_waits = 0;
+    if (++s_waits == 300) game::log("replay: the game hasn't loaded its smoke effects after 300 tries");
+    return nat::fxRequest(core);
+  }
   const float r = wheels::radius(a.handle);
   for (int i = 0; i < 4; ++i) {
     Actor::Smoke &s = a.smoke[i];
     const float slip = r > 0.f ? fabsf(spin[i]) * r - ground : 0.f; // m/s of tyre over the road
-    if (slip < (s.fx ? 3.f : 6.f)) {
+    if (slip < (s.fx ? 2.5f : 4.f)) { // as for the tyre marks
       if (s.fx) nat::fxStop(s.fx);
       s.fx = 0;
       continue;
@@ -1111,7 +1156,7 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
           a.spawned = a.shared = true;
           ++again;
         } else {
-          if (!chosen[i] || !spawnStandInVehicle(ce.model, at, first->rot[2], &a.handle)) continue;
+          if (!chosen[i] || (GetTickCount64() > g_stageBy && !playerRode(clip, ce)) || !spawnStandInVehicle(ce.model, at, first->rot[2], &a.handle)) continue;
           a.spawned = true;
           if (ce.id < clip.mods.size()) fitRecordedParts(a.handle, clip.mods[ce.id]);
         }
@@ -1138,7 +1183,7 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
           a.spawned = a.shared = true;
           ++again;
         }
-        if (!a.borrowed && !a.spawned && spawnStandInPed(ce.model, at, first->rot[2], &a.handle)) a.spawned = true;
+        if (!a.borrowed && !a.spawned && GetTickCount64() < g_stageBy && spawnStandInPed(ce.model, at, first->rot[2], &a.handle)) a.spawned = true;
         if (!a.borrowed && !a.spawned) borrow(false);
         if (!a.borrowed && !a.spawned) continue;
       }
@@ -1151,6 +1196,8 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
   checkParts(clip, st);
   for (Actor &a : st.actors)
     if (a.kind != EntityKind::Vehicle) a.climbs = climb::find(clip, a.id);
+  const std::vector<bool> slides = slidersOf(clip);
+  for (Actor &a : st.actors) a.slides = slides[a.id];
   for (Actor &a : st.actors)
     if (a.kind == EntityKind::Vehicle) {
       a.travel = travelOf(clip, a.id);
@@ -1497,8 +1544,11 @@ void stageFrom(size_t from, void (*progress)(float)) {
     // First come first served, a third clip got 2 of its 192 people and cars.
     const int share = g_left / std::max(1, toStage--);
     g_budget = share;
+    g_stageBy = GetTickCount64() + ULONGLONG(std::max(10, paths::iniInt("StagingSeconds", 60))) * 1000;
+    const ULONGLONG from_ = GetTickCount64();
     stageOne(st, progress, float(i) / float(n), float(i + 1) / float(n));
     g_left -= share - g_budget;
+    game::log("replay: placed in %.1f s", float(GetTickCount64() - from_) / 1000.f);
   }
   if (progress) progress(1.f);
 }
@@ -1575,6 +1625,8 @@ bool add(const std::vector<const Clip *> &clips, void (*progress)(float)) {
 }
 
 void unstage() {
+  g_badModels.clear();
+  g_noShows.clear();
   leaveCars();
   std::vector<Entity> removed; // one may play in several clips, and still "exists" on the frame it is deleted
   for (Stage &st : g_stages) {
@@ -1672,6 +1724,7 @@ void hideAmbient() {
   // The game brings its own back into view.
   for (const Entity &h : g_hidden)
     if (nat::exists(h) && !taken(h)) nat::visible(h, false);
+  g_hidden.erase(std::remove_if(g_hidden.begin(), g_hidden.end(), [](const Entity &e) { return !nat::exists(e); }), g_hidden.end());
   auto keep = [&](const Entity &e) {
     if (e == player || (e == g_playerVehicle && g_playerCarUsed) || taken(e)) return true;
     for (const Borrowable &b : g_borrowable)
@@ -1691,6 +1744,19 @@ void hideAmbient() {
   };
   for (const Entity &v : nat::nearbyVehicles(player, 128)) hide(v);
   for (const Entity &p : nat::nearbyPeds(player, 128)) hide(p);
+  // Those lists reach some 50 m. Farther off live cars drove on through the
+  // scene, and vanished on coming near: others are asked too, three a tick.
+  if (Stage *st = cur()) {
+    static size_t s_ask = 0;
+    int asked = 0;
+    for (size_t i = 0; i < st->actors.size() && asked < 3; ++i) {
+      const Actor &a = st->actors[s_ask++ % st->actors.size()];
+      if (a.kind == EntityKind::Vehicle || a.handle == player || !nat::exists(a.handle)) continue;
+      ++asked;
+      for (const Entity &v : nat::nearbyVehicles(a.handle, 128)) hide(v);
+      for (const Entity &p : nat::nearbyPeds(a.handle, 128)) hide(p);
+    }
+  }
   static ULONGLONG s_log = 0;
   static size_t s_new = 0;
   s_new += found;
@@ -1805,6 +1871,20 @@ void apply(float t, bool playing) {
       pose::setPose(a.poseSlot, pose);
     }
   };
+  // The skeleton can be put together anew: getting in or out of a car, being
+  // dressed, coming close. Looked up only for those in a seat, everyone else
+  // went on in the stance they were left in, sliding along.
+  auto findPose = [&](Actor &a, const ClipEntity &ce) {
+    if (!ce.poseBones || a.poseCheck-- > 0) return;
+    a.poseCheck = 3;
+    const uint64_t state = pose::stateOf(a.handle);
+    if (!state || (state == a.poseState && a.poseSlot >= 0)) return;
+    if (a.poseSlot >= 0) pose::undrive(a.poseSlot);
+    a.poseSlot = pose::drive(state);
+    static int s_logged = 0;
+    if (a.poseState && s_logged++ < 20) game::log("replay: actor %u has a new skeleton; its movement goes on there", a.id);
+    a.poseState = state;
+  };
   // Diagnostics: every 3 s of wall time, where the first actors should be and are.
   static ULONGLONG s_nextLog = 0;
   bool logNow = GetTickCount64() >= s_nextLog;
@@ -1842,6 +1922,7 @@ void apply(float t, bool playing) {
     if (present && a.kind == EntityKind::Ped && (b.a->flags & kSampleInVehicle) && b.a->vehicle != 0xFFFF &&
         !nat::exists(actorOf(b.a->vehicle)))
       present = false;
+    if (a.slides && !(b.a->flags & kSampleInVehicle)) present = false;
     if (a.handle != player) nat::visible(a.handle, present);
     else if (present) playervis::show(player);
     else playervis::hide(player);
@@ -1898,22 +1979,24 @@ void apply(float t, bool playing) {
         }
         // The vehicle carries the ped; the pose is the recorded one. Left to
         // the game, drivers acted out starting the car and fidgeted.
-        if (s_seatedPoses && ce.poseBones && a.poseCheck-- <= 0) { // the pose state can change on getting in
-          a.poseCheck = 30;
-          uint64_t state = pose::stateOf(a.handle);
-          if (state && state != a.poseState) {
-            if (a.poseSlot >= 0) pose::undrive(a.poseSlot);
-            a.poseSlot = pose::drive(state);
-            a.poseState = state;
-          }
+        if (s_seatedPoses) {
+          findPose(a, ce);
+          drivePose(a, b);
         }
-        if (s_seatedPoses) drivePose(a, b);
+        continue;
+      }
+      // Not let into the seat, and no movement recorded: they would stand in the
+      // car, head through the roof.
+      if (unseated && !ce.poseBones && a.kind == EntityKind::Ped) {
+        nat::visible(a.handle, false);
+        a.shown = false;
         continue;
       }
     } else if (a.inVehicle) {
       nat::warpOut(a.handle); // out of the vehicle before placing on foot
       a.inVehicle = false;
       a.leaving = 40;
+      a.poseCheck = 0;
     } else if (a.leaving > 0 && a.kind != EntityKind::Vehicle) {
       if (--a.leaving % 4 == 0 && nat::inAnyVehicle(a.handle)) nat::exitVehicleNow(a.handle);
     }
@@ -2014,6 +2097,8 @@ void apply(float t, bool playing) {
         applyVehicleState(a, *ve, clip.eventAfter(kEvVehicle, uint16_t(a.id), t), t, first ? evBits(*first, 4) & 0xFFu : 0u);
       }
       breakGlass(a);
+    } else {
+      findPose(a, ce);
     }
     drivePose(a, b);
   }

@@ -416,7 +416,8 @@ inline void focusGuideStyle() { // as Photo Studio starts it: whites at 0.2 and 
 }
 inline void camNearClip(int cam, float m) { vh::invoke<void>(0x8D59EC9B56DBFD7Dull, cam, m); }
 inline void camFarClip(int cam, float m) { vh::invoke<void>(0x09CFDEEEA1CD7E84ull, cam, m); }
-inline void camShake(int cam, int type, float amp) { vh::invoke<void>(0x2FAF2B180658430Aull, cam, type, amp); }
+// More detail farther off, for this frame: how far each level of detail reaches (1 = as set in the game).
+inline void lodScaleThisFrame(float s) { vh::invoke<void>(0x903D65451CCA559Aull, s); }
 inline Vector3 renderedCamCoord() { return vh::invoke<Vector3>(0x13D4BE90ACAD1FDAull); }
 inline Vector3 renderedCamRot() { return vh::invoke<Vector3>(0x7A22D9359FD97A42ull, 2); }
 inline float renderedCamFov() { return vh::invoke<float>(0xE1AF7095FB508868ull); }

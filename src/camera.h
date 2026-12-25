@@ -6,6 +6,8 @@
 // ---- Camera state / tunables ----
 extern bool g_FreeCamActive;
 extern float g_CamSpeed;
+// ViceEditor: added to the pose as it is pushed, never to the camera's own state (x y z metres, pitch roll yaw degrees).
+extern float g_PushOffset[6];
 extern float g_CamSensitivity;
 extern float g_CamFOV;
 extern float g_CamRoll;

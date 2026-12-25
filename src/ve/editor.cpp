@@ -14,6 +14,7 @@
 #include "nat.h"
 #include "paths.h"
 #include "playervis.h"
+#include "posehook.h"
 #include "project.h"
 #include "recorder.h"
 #include "replay.h"
@@ -490,6 +491,10 @@ void screenMain() {
     text("Your VISE is out of date (" + s_vise + ")", bx, H() - 288.f, Font::Bold, 24.f, col::Accent);
     text("ViceEditor needs VISE " VICEEDITOR_NEEDS_VISE " or later. Some things may not work until you update it.", bx, H() - 254.f, Font::Regular, 20.f, col::TextMed);
   }
+  else if (!pose::active()) { // refused by VISE, or another game build: people would slide about without moving
+    text("Character animation is off", bx, H() - 288.f, Font::Bold, 24.f, col::Accent);
+    text("Clips will record and play without body movement. ViceEditor.log says why.", bx, H() - 254.f, Font::Regular, 20.f, col::TextMed);
+  }
   const std::string newer = updates::newer();
   if (!newer.empty()) {
     text("Update available: " + newer, bx, H() - 204.f, Font::Bold, 24.f, col::Accent);
@@ -757,6 +762,7 @@ struct Row {
   bool noUndo = false;                // changes nothing in the project (or saves its own undo step)
 };
 
+bool g_blurPreview = false; // motion blur while playing in the editor
 CamMode g_lastMode = CamMode::Free; // the live mode and target last frame (see screenProject)
 int g_lastTarget = -1;
 const Settings *g_rollOf = nullptr; // whose Roll the camera was last turned by; null: take the camera as it is
@@ -1344,7 +1350,9 @@ std::vector<Row> rowsFor(int tab) {
       int den = int(1000.f - 970.f * s.shutter);
       return "1/" + std::to_string(den < 30 ? 30 : den);
     };
-    rows.push_back(sliderRow("Camera Shake", "Handheld movement.", &s.shake, 0.f, 1.f, 0.02f, [&s] { return pct(s.shake); }));
+    rows.push_back(toggleRow("Preview Motion Blur", "Show motion blur while the clip plays here. Exports use Shutter Speed and Motion Blur Samples.", &g_blurPreview));
+    rows.back().noUndo = true;
+    rows.push_back(sliderRow("Camera Shake", "Handheld movement. Held steady while you edit the camera.", &s.shake, 0.f, 1.f, 0.02f, [&s] { return pct(s.shake); }));
     {
       Row r;
       r.label = "Aspect Ratio";
@@ -3039,11 +3047,8 @@ void screenProject() {
   } else {
     g_wantPicture = false;
   }
-  static float shakeOn = -1.f;
-  if (fabsf(s.shake - shakeOn) > 0.005f) { // SHAKE_CAM restarts the shake: only on change
-    nat::camShake(session::camHandle(), 0, s.shake > 0.01f ? s.shake * 0.6f : 0.f);
-    shakeOn = s.shake;
-  }
+  // To judge the blur while it plays, without setting it in the clip.
+  if (g_playing && g_blurPreview) nat::camMotionBlur(session::camHandle(), fmaxf(pose.s.shutter, 0.5f));
 
   // ---- Draw ----
   drawFades();

@@ -7,6 +7,7 @@
 #include "paths.h"
 #include "playervis.h"
 #include "replay.h"
+#include "shake.h"
 #include "sound.h"
 
 #include <cmath>
@@ -170,6 +171,7 @@ void close() {
   effects::clear();
   camtrack::clearLights();
   replay::unstage();
+  for (float &v : g_PushOffset) v = 0.f;
   if (g_camUp) DestroyFreeCamera();
   g_camUp = false;
   if (g_hadControl) nat::playerControl(true);
@@ -278,6 +280,18 @@ void setLiveKey(const Keyframe &view, float t) {
   g_haveLive = g_liveFresh = true;
 }
 
+// Handheld movement, from the pose that is about to be pushed.
+static void setShake(float t, float amount, float yaw, float fov) {
+  const shake::Offset o = shake::at(t, amount, fov);
+  const float h = yaw * game::kDeg2Rad;
+  g_PushOffset[0] = cosf(h) * o.right;
+  g_PushOffset[1] = sinf(h) * o.right;
+  g_PushOffset[2] = o.up;
+  g_PushOffset[3] = o.pitch;
+  g_PushOffset[4] = o.roll;
+  g_PushOffset[5] = o.yaw;
+}
+
 camtrack::Pose show(float t, bool playing, bool freeCam) {
   camtrack::Pose pose;
   if (!g_open) return pose;
@@ -301,6 +315,9 @@ camtrack::Pose show(float t, bool playing, bool freeCam) {
   } else {
     nat::gameHud(false);
   }
+  // People and cars in more detail farther off, where speed doesn't matter.
+  static const float s_detail = paths::iniFloat("DetailScale", 2.f);
+  if ((g_hold || !playing) && s_detail > 1.f) nat::lodScaleThisFrame(fminf(s_detail, 4.f));
   replay::apply(t, playing);
   const Clip &clip = *g_clip;
   if (pc.hour < 0 || pc.weather < 0) // the clock and weather as they were at this moment of the recording
@@ -319,13 +336,19 @@ camtrack::Pose show(float t, bool playing, bool freeCam) {
 
   bool keyed = !freeCam && camtrack::evaluate(pc, t, pose);
   if (keyed) {
+    setShake(t, pose.s.shake, pose.yaw, pose.s.fov);
     SetCameraStateFromSequence(pose.pos.x, pose.pos.y, pose.pos.z, pose.pitch, pose.yaw, pose.s.roll, pose.s.fov);
     SequencePushToEngine(game::tickWallDt());
   } else {
     // Flying: Simple Camera's free-cam input (mouse/keys/pad), settings from the
     // keyframe nearest the playhead (or defaults) so the look stays put.
     // Exporting, the keys and mouse must not move it.
-    if (!g_hold && g_input) UpdateFreeCamera();
+    {
+      float x, y, z, p, yaw, r;
+      GetCameraState(x, y, z, p, yaw, r);
+      setShake(t, pc.look.shake, yaw, g_CamFOV);
+    }
+    if (!g_hold && g_input) UpdateFreeCamera(); // held steady while it is being flown
     else if (!g_hold) SequencePushToEngine(0.f); // held still: the menu's FOV and roll still show
     float p = 0, y = 0, r = 0;
     GetCameraState(pose.pos.x, pose.pos.y, pose.pos.z, p, y, r);

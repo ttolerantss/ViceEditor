@@ -269,6 +269,7 @@ static void ComputeShakeOffsets(float dt, float &dx, float &dy, float &dz, float
 //  Engine pushes
 // ============================================================
 // Every pose also goes to camdrive, which keeps the camera moving on the game frames between script ticks.
+float g_PushOffset[6] = {};
 static void PushCoord(float x, float y, float z) {
   if (s_Cam >= 0) CAM::SET_CAM_COORD(s_Cam, vec(x, y, z), FALSE);
   camdrive::pushCoord(x, y, z);
@@ -1012,8 +1013,8 @@ void SequencePushToEngine(float dt) {
   } else {
     s_ShakeSeqValid = false; // idle scrub: no shake (as before)
   }
-  if (!useAttach) PushCoord(s_PosX + sdx, s_PosY + sdy, s_PosZ + sdz);
-  PushRot(s_Pitch + sdp, g_CamRoll + sdr, s_Yaw + sdyw);
+  if (!useAttach) PushCoord(s_PosX + sdx + g_PushOffset[0], s_PosY + sdy + g_PushOffset[1], s_PosZ + sdz + g_PushOffset[2]);
+  PushRot(s_Pitch + sdp + g_PushOffset[3], g_CamRoll + sdr + g_PushOffset[4], s_Yaw + sdyw + g_PushOffset[5]);
   PushFov(g_CamFOV);
   StreamFollowTick();
   HoldPlayer();

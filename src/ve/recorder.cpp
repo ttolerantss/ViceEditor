@@ -56,6 +56,7 @@ struct Tracked {
   float lastT = 0;
   int lightTick = 0;            // vehicles: samples until the light groups are read again
   uint32_t lightBits = 0;       // vehicles: light groups last read
+  float slipUntil = -1;         // vehicles: its wheels are recorded until then
   int stateTick = 0;            // samples until doors / damage / weapon are read again
   bool haveState = false;
   uint32_t windowBase = 0;      // vehicles: windows missing / open when first seen
@@ -293,12 +294,21 @@ void lookFurther(const Vector3 &ppos) {
 }
 
 // The player's car's wheels: how fast each one spins, and whether it's a burnout.
-void recordWheels(const Entity &car) {
+void recordWheels(const Entity &car, bool always = true) {
   Tracked *t = find(car);
   if (!t || !g_recState) return;
   ClipEvent e;
   float spin[wheels::kMaxWheels];
   if (!wheels::read(car, spin)) return;
+  if (!always) { // someone else's: only while a wheel slips, and a moment longer
+    const float r = wheels::radius(car);
+    const Vector3 v = nat::velocity(car);
+    const float ground = sqrtf(v.x * v.x + v.y * v.y);
+    float slip = 0.f;
+    for (int i = 0; i < 4; ++i) slip = fmaxf(slip, fabsf(fabsf(spin[i]) * r - ground));
+    if (r > 0.f && slip > 3.f) t->slipUntil = g_time + 0.3f;
+    if (g_time > t->slipUntil) return;
+  }
   e.t = g_time;
   e.entity = uint16_t(t->id);
   e.kind = kEvWheels;
@@ -354,7 +364,7 @@ void sample() {
   bool readLook = false; // at most one ped's clothes read again per sample: it takes a while
   for (Tracked &t : g_tracked) {
     if (!nat::exists(t.handle)) {
-      // Gone (despawned): give its pose slot back for newer peds (32 slots).
+      // Gone (despawned): give its pose slot back for newer peds.
       if (t.poseSlot >= 0) pose::unwatch(t.poseSlot);
       t.poseSlot = -1;
       continue;
@@ -492,6 +502,12 @@ void sample() {
   if (pveh.valid()) {
     g_playerCar = pveh;
     recordWheels(pveh);
+  }
+  for (size_t i = 0; i < g_tracked.size(); ++i) {
+    const Tracked &t = g_tracked[i];
+    if (t.kind == EntityKind::Vehicle && !(t.handle == pveh) && t.haveLast && t.lastT >= g_time - 0.1f && nat::exists(t.handle) &&
+        dist(t.lastPos, ppos) < 60.f && nat::pedInSeat(t.handle, -1).valid())
+      recordWheels(t.handle, false);
   }
   recordWorld();
 }

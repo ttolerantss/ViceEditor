@@ -33,7 +33,8 @@ bool active();
 uint64_t stateOf(const Entity &ped);
 
 // Capture: watch a state; latest() copies its newest pose (false if none yet).
-constexpr int kSlots = 32;
+// A busy street has 50 people in the recorder's sight; with 32 the rest had no movement.
+constexpr int kSlots = 128;
 int watch(uint64_t state);          // slot, or -1 when full
 void unwatch(int slot);
 bool latest(int slot, PoseFrame &out, uint64_t *frameNo = nullptr);
