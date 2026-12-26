@@ -328,7 +328,6 @@ inline std::vector<uint64_t> pedLook(Entity ped, bool bodyOnly = false) {
 // brightness), then position, direction, colour (0..1), falloff, intensity
 // (the preset's brightness x the slider). Remove each, deactivate at the end.
 inline void activateLights() { vh::invoke<void>(0x8A1A5522F534D835ull); }
-inline void deactivateLights() { vh::invoke<void>(0x901C13EBF2873B42ull); }
 inline int addLight() { return int(vh::invoke<uint32_t>(0x11368BCD95E31E73ull)); }
 inline void removeLight(int id) { vh::invoke<uint32_t>(0xF29380B47E3A6801ull, id); }
 inline int lightPresetCount() { return int(vh::invoke<uint32_t>(0x93E605BB2CA1AE3Full)); }
@@ -342,9 +341,8 @@ inline void lightFalloff(int id, float v) { vh::invoke<void>(0x7EB0DE33FDE2E64Eu
 inline void lightShadows(int id, bool on) { vh::invoke<void>(0xFD87F42BFDE69021ull, id, on ? TRUE : FALSE); }
 inline void lightVisible(int id, bool on) { vh::invoke<void>(0xE998671F8936516Full, id, on ? TRUE : FALSE); }
 // Added after the light-crash research (docs/camera-replay/photo-studio-lights.md, sections 2 and 6).
-// Activation loads the presets asynchronously: wait for lightsReady() before any preset getter,
+// Activation loads the presets asynchronously: wait for lightpass::live() before any preset getter,
 // and clamp the preset index, because those getters check neither null nor bounds.
-inline bool lightsReady() { return vh::invoke<BOOL>(0xF43518F1377A2AB1ull) != 0; }
 inline int lightPresetCurve(int preset) { return vh::invoke<int>(0x97A19F4DC914609Bull, uint32_t(preset) & 0xFF); }
 inline bool lightPresetAreaScaled(int preset) { return vh::invoke<BOOL>(0xE3CE3A8A20411C7Bull, uint32_t(preset) & 0xFF) != 0; }
 inline float lightAreaHeight(int id) { return vh::invoke<float>(0x0C1B0CE52D9F9DE1ull, id); }
@@ -372,10 +370,6 @@ inline float rectVerticalGet(int id) { return vh::invoke<float>(0x4A845CCF343059
 inline float lightFalloffGet(int id) { return vh::invoke<float>(0x67EC1C807B7699DBull, id); }
 inline Vector3 lightColourGet(int id) { return vh::invoke<Vector3>(0xE8F471CCECC1DDA3ull, id); } // 0..1
 inline uint32_t lightPresetTitle(int preset) { return vh::invoke<uint32_t>(0x8869149D210074DDull, uint32_t(preset) & 0xFF); }
-inline void lightEditing(bool on) { vh::invoke<void>(0x6FA839AEDCE7E1F0ull, on ? TRUE : FALSE); } // _SET_IS_POSITIONED_LIGHT_EDITING_ACTIVE
-inline void lightSelected(int id) { vh::invoke<void>(0x52D6F505B13A14A4ull, id); }                 // _SET_SPOT_LIGHT_ACTIVE_INDEX, -1 none
-inline void enableLightsForPed(Entity ped) { vh::invoke<void>(0xC69645F312B47851ull, ped); }
-inline void disableLightsForPed(Entity ped) { vh::invoke<void>(0xE9017602FFA7F6F6ull, ped); }
 
 // ---- Player ----
 inline int playerId() { return vh::invoke<int>(0xBE0F39BFDF49C015ull); }                 // PLAYER_ID

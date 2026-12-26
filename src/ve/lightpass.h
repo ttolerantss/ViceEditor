@@ -1,15 +1,20 @@
-// ViceEditor - keeping the game's photo lights away from the replayed people.
+// ViceEditor - Photo Studio's lights without photo mode.
 //
-// The moment Photo Studio's lights finish loading, the game also changes the
-// animation settings of every animated character at once. Photo Studio does that
-// to a paused world; in a replay the game crashed right after it (0.1.5, copying
-// a pose that was not there). It has no part in the lighting, so it is skipped
-// while the lights are ours, and so is its undoing.
+// Asking for the lights puts the whole game in photo mode on the next frame: it
+// pauses the game (and with it every script, so the editor stops too), changes
+// everyone's animation, and some sixty places in the game act differently. The
+// lights themselves need none of it: their list, presets and per-frame update
+// never look at that mode. So the step that starts photo mode is replaced, for
+// the editor's own request only, by the part of it that is about the lights.
 #pragma once
 
 namespace ve::lightpass {
-// True once the pass can be skipped. False: the lights must not be started.
+// True once that step can be replaced. False: the lights must not be started.
 bool ready();
-// The lights are (true) or are no longer (false) the editor's.
-void ours(bool on);
+// Ask the game for the lights (once ready() is true).
+void start();
+// The lights asked for are there, without photo mode.
+bool live();
+// The editor is done with them. Nothing to undo: photo mode never began.
+void stop();
 } // namespace ve::lightpass

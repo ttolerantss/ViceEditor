@@ -280,49 +280,35 @@ Vector3 dirFrom(float pitchDeg, float yawDeg) {
 }
 } // namespace
 
-// Activation is asynchronous: the preset table is null until _IS_CUSTOM_LIGHTS_ACTIVE turns true.
-// Reading a preset before then (or with an index past the count) was the add-light crash.
-// See docs/camera-replay/photo-studio-lights.md section 6.
+// The lights come up over a few frames, and reading a preset before they are there
+// crashed the game (docs/camera-replay/photo-studio-lights.md section 6). Photo mode,
+// which the game starts along with them, is kept out by lightpass.
 namespace {
-Entity g_litPed{};
-bool g_pedLit = false;
-// Brought up one step at a time, half a second apart, each in the log: a crash
-// then shows which step it followed.
-constexpr unsigned long long kStepMs = 500;
-int g_lightStep = 0; // 1 asked for, 2 ready, 3 the player is lit, 4 in use
-unsigned long long g_stepAt = 0;
-void lightStep(int step) {
-  g_lightStep = step;
-  g_stepAt = GetTickCount64();
-}
+// Brought up a step at a time, each in the log: a crash then shows which step it followed.
+constexpr unsigned long long kSettleMs = 500;
+unsigned long long g_readyAt = 0;
+bool g_inUse = false;
 bool lightsUsable() {
+  if (g_inUse) return true;
   if (!g_lightsOn) {
     if (!lightpass::ready()) return false;
-    lightpass::ours(true);
-    game::log("lights: activating the game light system");
-    nat::activateLights();
+    game::log("lights: asking for them");
     g_lightsOn = true;
-    lightStep(1);
+    g_readyAt = 0;
+    lightpass::start();
+    return false;
   }
-  if (!nat::lightsReady()) return false;
-  const bool waited = GetTickCount64() - g_stepAt >= kStepMs;
-  if (g_lightStep == 1) {
-    game::log("lights: ready, %d presets", nat::lightPresetCount());
-    lightStep(2);
-  } else if (g_lightStep == 2 && waited) {
-    game::log("lights: lighting the player");
-    g_litPed = game::playerPed();
-    nat::enableLightsForPed(g_litPed);
-    g_pedLit = true;
-    lightStep(3);
-  } else if (g_lightStep == 3 && waited) {
-    game::log("lights: in use");
-    lightStep(4);
+  if (!lightpass::live() || nat::lightPresetCount() <= 0) return false;
+  if (!g_readyAt) {
+    g_readyAt = GetTickCount64();
+    game::log("lights: there, %d presets", nat::lightPresetCount());
   }
-  return g_lightStep == 4 && nat::lightPresetCount() > 0;
+  if (GetTickCount64() - g_readyAt < kSettleMs) return false;
+  g_inUse = true;
+  game::log("lights: in use");
+  return true;
 }
 int clampPreset(int p, int n) { return p < 0 ? 0 : (p >= n ? n - 1 : p); }
-int g_editing = -2; // light index the Lighting tab has selected, -1 tab closed, -2 not sent yet
 
 // From docs/camera-replay/photo-studio-lights.md section 4.
 const PresetInfo kPresets[] = {
@@ -338,7 +324,7 @@ const PresetInfo kPresets[] = {
 const PresetInfo *presetInfo(int preset) {
   if (preset < 0 || preset >= 6) return nullptr;
   // The live title hash picks the entry when the game is ready (in case the order differs).
-  if (gameLights() && g_lightsOn && nat::lightsReady() && preset < nat::lightPresetCount()) {
+  if (gameLights() && g_inUse && preset < nat::lightPresetCount()) {
     uint32_t h = nat::lightPresetTitle(preset);
     for (const PresetInfo &p : kPresets)
       if (p.title == h) return &p;
@@ -348,53 +334,22 @@ const PresetInfo *presetInfo(int preset) {
 
 int gameLight(size_t i) { return i < g_ids.size() ? g_ids[i] : -1; }
 
-void editingLight(int i) {
-  if (!gameLights() || !g_lightsOn || i == g_editing) return;
-  g_editing = i;
-  nat::lightEditing(i >= 0);
-  nat::lightSelected(i >= 0 ? gameLight(size_t(i)) : -1);
-}
-
 int lightPresets() {
   if (!gameLights()) return 0;
   if (!g_lightsOn && !lightpass::ready()) return -1;
   return lightsUsable() ? nat::lightPresetCount() : 0;
 }
 
-namespace {
-bool g_lightsClosing = false;
-}
-
-void lightsClosing() {
-  if (!g_lightsClosing || g_lightsOn || !nat::lightsReady()) return;
-  g_lightsClosing = false;
-  nat::deactivateLights();
-  lightpass::ours(false);
-  game::log("lights: switched off");
-}
-
 void clearLights() {
+  // Only the lights go; the game keeps their presets, as nothing else was changed.
   for (int id : g_ids) nat::removeLight(id);
   g_ids.clear();
   g_presetSet.clear();
   g_ownSet.clear();
   g_litClip = nullptr;
-  if (g_lightsOn && g_editing != -2) nat::lightEditing(false);
-  g_editing = -2;
-  if (g_pedLit) {
-    if (nat::exists(g_litPed)) nat::disableLightsForPed(g_litPed);
-    g_pedLit = false;
-  }
-  // Closed while they load: they stay the editor's until they can be switched off
-  // (lightsClosing).
-  g_lightsClosing = g_lightsOn && !nat::lightsReady();
-  if (g_lightsOn && !g_lightsClosing) {
-    nat::deactivateLights();
-    lightpass::ours(false);
-    game::log("lights: switched off");
-  }
-  g_lightsOn = false;
-  g_lightStep = 0;
+  if (g_lightsOn) game::log("lights: done with");
+  lightpass::stop();
+  g_lightsOn = g_inUse = false;
 }
 
 void drawLights(const ProjectClip &c, float t, const Pose &cam) {

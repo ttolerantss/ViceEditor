@@ -2939,8 +2939,6 @@ void screenProject() {
   rows = rowsFor(g_tab);
   n = int(rows.size());
   g_row = n ? std::min(g_row, n - 1) : 0;
-  // The game's editing flag and selection highlight follow the Lighting tab, as in Photo Studio.
-  camtrack::editingLight(g_tab == 2 && !g_hideUi && !pc->lights.empty() ? g_light : -1);
   if (binds::pressed(Act::HideUI) || hit("Hide UI")) {
     g_hideUi = !g_hideUi;
     g_hideUiAt = vui::time();
@@ -3179,7 +3177,6 @@ void close() {
 }
 
 void tick() {
-  camtrack::lightsClosing();
   if (!g_open) return;
   thumbs::tick();
   static const bool s_mute = paths::iniInt("MuteGameInEditor", 1) == 1;
