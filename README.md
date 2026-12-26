@@ -27,13 +27,16 @@ It doesn't capture video. It records what happened: where everyone was, how they
 <p align="center"><sub>Rendered from the mod's own menu code with sample clips. In the game, your scene is where the plain background is.</sub></p>
 
 <details>
-<summary>More: the main menu and the other tabs</summary>
+<summary>More: moving the camera, the other tabs and the main menu</summary>
 <br>
 <p align="center">
-  <img src="assets/ui_menu.webp" alt="The main menu: Create New Project, Load Project, Clip Management and Exit" width="100%">
+  <img src="assets/ui_camera.webp" alt="Edit Camera turned on: the keys that move, turn, roll and zoom the camera are shown along the bottom" width="100%">
 </p>
 <p align="center">
-  <img src="assets/ui_panels.webp" alt="The Effects, Clip and Export tabs side by side" width="100%">
+  <img src="assets/ui_panels.webp" alt="The Effects, Lighting, Clip and Export tabs" width="80%">
+</p>
+<p align="center">
+  <img src="assets/ui_menu.webp" alt="The main menu: Create New Project, Load Project, Clip Management, Radio in Recordings and Exit ViceEditor" width="100%">
 </p>
 </details>
 
