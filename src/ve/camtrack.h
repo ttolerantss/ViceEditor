@@ -14,6 +14,8 @@
 #include "project.h"
 #include "types.h"
 
+#include <vector>
+
 namespace ve::camtrack {
 
 struct Pose {
@@ -36,6 +38,17 @@ bool resolveKey(const Keyframe &k, float t, Pose &out);
 // (managed lights, with presets and shadows), or point lights with ini
 // GameLights=0.
 void drawLights(const ProjectClip &c, float t, const Pose &cam);
+// Where each light is and points, for the editor's own markers (drawLights fills it).
+struct LightMark {
+  int index;
+  Vector3 pos, dir;
+  bool on;
+};
+const std::vector<LightMark> &lightMarks();
+// Puts a new light where Photo Studio's Add Light would, for its target.
+void placeLight(Light &l, float t, const Pose &cam);
+// Puts a light at a place in the world, whatever it moves with.
+void moveLight(Light &l, const Vector3 &to, float t, const Pose &cam);
 // Remove the game lights (closing the project).
 void clearLights();
 // Number of the game's light presets (0 with GameLights=0 or while they load, -1 when they can't be used).

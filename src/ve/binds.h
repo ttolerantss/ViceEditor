@@ -16,7 +16,8 @@ enum class Act {
   Record, OpenEditor,
   EditCamera, Play, ScrubBack, ScrubForward, ScrubFine, ClipStart, ClipEnd, PrevKeyframe, NextKeyframe,
   AddKeyframe, DeleteKeyframe, PrevTab, NextTab, Undo, Redo, HideUI, HideCharacter, GameCamera, Save, Split, Copy, Paste,
-  Forward, Back, Left, Right, Up, Down, Fast, Slow, ZoomIn, ZoomOut,
+  Forward, Back, Left, Right, Up, Down, TurnLeft, TurnRight, TurnUp, TurnDown, RollLeft, RollRight,
+  Fast, Slow, ZoomIn, ZoomOut,
   CreateProject, Delete, Rename, Music,
   Count
 };
@@ -33,9 +34,13 @@ const Def *defs(); // Act::Count of them, in order
 void init();     // reads ViceEditor.ini
 void newFrame(); // once per frame, after input::beginFrame
 
-// While the camera is flown, Ctrl, Shift and Alt are its keys: Ctrl+K is K with
-// the camera going down, not a split. Split, copy and paste are off then.
+// While the camera is flown, its keys and buttons are its own. What shares one
+// (Q, E and the bumpers for the tabs, the triggers for scrubbing) waits until it
+// isn't, and Ctrl+K is K with the camera going down, not a split.
 void flying(bool on);
+bool flying();
+bool flightKey(int vk); // flying, and this key moves the camera
+float amount(Act a);    // how far it is held, 0..1: a trigger by its travel, all else 0 or 1
 
 bool pressed(Act a); // went down this frame, key or pad
 bool down(Act a);    // held, key or pad

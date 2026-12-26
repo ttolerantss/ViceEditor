@@ -4,6 +4,7 @@
 #include "game.h"
 #include "probe.h"
 #include <psapi.h>
+#include <intrin.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -183,6 +184,85 @@ void hookLarpPad() {
     }
   }
   game::log("input: the runner has no XInputGetState import; the pad can't be kept from the game");
+}
+
+// ---- larp's other way to the pad: SDL3 ----
+// Newer runners load SDL3.dll and ask it for each button and axis, and only fall
+// back on XInput: the block above was never reached, so X, the sticks and the
+// d-pad still drove the car behind the editor. SDL's exports each jump through a
+// pointer in its own table; ours goes there. Its first use fills the table, so
+// SDL_GetVersion is called before looking.
+typedef bool(__cdecl *SdlButton)(void *, int);
+typedef SHORT(__cdecl *SdlAxis)(void *, int);
+std::atomic<SdlButton> g_sdlButton{nullptr};
+std::atomic<SdlAxis> g_sdlAxis{nullptr};
+std::atomic<bool> g_sdlBlocked{false};
+
+// Only the runner's own reads: ViceHook reads PlayStation pads for us the same way.
+bool fromRunner(const void *caller) {
+  static const uintptr_t s_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  static const uintptr_t s_size = [] {
+    const BYTE *b = reinterpret_cast<const BYTE *>(s_base);
+    return uintptr_t(reinterpret_cast<const IMAGE_NT_HEADERS *>(b + reinterpret_cast<const IMAGE_DOS_HEADER *>(b)->e_lfanew)->OptionalHeader.SizeOfImage);
+  }();
+  return reinterpret_cast<uintptr_t>(caller) - s_base < s_size;
+}
+
+bool __cdecl SdlButtonHook(void *pad, int button) {
+  const void *caller = _ReturnAddress(); // SDL's export only jumps here, so it is whoever called that
+  const bool down = g_sdlButton.load()(pad, button);
+  if (!down || !blocking(kBlockPad) || !fromRunner(caller)) return down;
+  if (!blocking(kBlockMenu) && (button == 4 || button == 6)) return down; // Back, Start
+  if (!g_sdlBlocked.exchange(true)) game::log("input: pad kept from the game, through SDL (first time)");
+  return false;
+}
+SHORT __cdecl SdlAxisHook(void *pad, int axis) {
+  const void *caller = _ReturnAddress();
+  const SHORT v = g_sdlAxis.load()(pad, axis);
+  return v && blocking(kBlockPad) && fromRunner(caller) ? SHORT(0) : v;
+}
+
+// The pointer an export jumps through (jmp [rip+x], with or without a REX prefix), or null.
+void **sdlSlot(HMODULE sdl, const char *name) {
+  const BYTE *f = reinterpret_cast<const BYTE *>(GetProcAddress(sdl, name));
+  if (!f) return nullptr;
+  if (*f == 0x48) ++f;
+  if (f[0] != 0xFF || f[1] != 0x25) return nullptr;
+  int32_t rel = 0;
+  memcpy(&rel, f + 2, sizeof(rel));
+  BYTE *at = const_cast<BYTE *>(f) + 6 + rel;
+  MODULEINFO mi{};
+  if (!GetModuleInformation(GetCurrentProcess(), sdl, &mi, sizeof(mi))) return nullptr;
+  BYTE *base = static_cast<BYTE *>(mi.lpBaseOfDll);
+  if (at < base || at + sizeof(void *) > base + mi.SizeOfImage || (reinterpret_cast<uintptr_t>(at) & 7)) return nullptr;
+  return reinterpret_cast<void **>(at);
+}
+
+// Tried now and then until the runner has loaded SDL. As with XInput, this copy stays loaded.
+void hookSdlPad() {
+  static bool s_done = false;
+  static ULONGLONG s_next = 0;
+  if (s_done || GetTickCount64() < s_next) return;
+  s_next = GetTickCount64() + 2000;
+  HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
+  if (!sdl) return;
+  s_done = true;
+  if (auto version = reinterpret_cast<int(__cdecl *)()>(GetProcAddress(sdl, "SDL_GetVersion"))) version();
+  void **button = sdlSlot(sdl, "SDL_GetGamepadButton"), **axis = sdlSlot(sdl, "SDL_GetGamepadAxis");
+  HMODULE pin = nullptr;
+  DWORD was = 0, was2 = 0;
+  if (!button || !axis || !*button || !*axis ||
+      !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                          reinterpret_cast<LPCSTR>(&SdlButtonHook), &pin) ||
+      !VirtualProtect(button, sizeof(void *), PAGE_READWRITE, &was) || !VirtualProtect(axis, sizeof(void *), PAGE_READWRITE, &was2)) {
+    game::log("input: SDL's pad functions aren't as expected; a pad read through SDL can't be kept from the game");
+    return;
+  }
+  g_sdlButton = reinterpret_cast<SdlButton>(*button);
+  g_sdlAxis = reinterpret_cast<SdlAxis>(*axis);
+  InterlockedExchangePointer(button, reinterpret_cast<void *>(&SdlButtonHook));
+  InterlockedExchangePointer(axis, reinterpret_cast<void *>(&SdlAxisHook));
+  game::log("input: the runner's SDL pad reads are watched (pad blocking)");
 }
 
 // ReShade's overlay state comes from reshade_link.cpp (registered there with the official add-on headers).
@@ -399,6 +479,7 @@ void init() {
   }
   ensureThread();
   hookLarpPad();
+  hookSdlPad();
   game::log("input: pad via %s, mouse hook thread %s", g_xinput ? "XInput" : (g_getPad ? "getPadState" : "none"),
             g_threadRunning.load() ? "started" : "FAILED");
 }
@@ -411,6 +492,7 @@ void onKeyboard(DWORD key, WORD, BYTE, BOOL, BOOL, BOOL, BOOL isUp) {
 
 void beginFrame() {
   ensureThread(); // heartbeat; restarts the hook thread after a long pause
+  hookSdlPad();
   // Hand last frame's block requests to the hooks (renewed every frame).
   g_blockFlags = g_blockNext | g_blockStanding;
   g_blockAt = GetTickCount64();

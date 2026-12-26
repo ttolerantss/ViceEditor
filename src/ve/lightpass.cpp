@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 const vise_host_api_v1 *viseHost();
@@ -18,6 +19,7 @@ namespace {
 // 1.0.2.1, both checked against their first bytes. Begin runs on the first frame
 // after a request, with the light manager (its first field: 0 off, 1 asked for,
 // 2 photo mode). Presets fetches what the light presets use.
+constexpr uint64_t kManagerPtrRva = 0x0A02D000u;
 constexpr uint64_t kBeginRva = 0x02361930u, kPresetsRva = 0x02361A20u;
 constexpr uint8_t kBeginBytes[16] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE,
                                      0xC7, 0x01, 0x02, 0x00, 0x00, 0x00, 0xE8, 0x2D};
@@ -32,6 +34,19 @@ bool g_installed = false, g_told = false;
 bool same(uintptr_t at, const uint8_t *bytes) {
   __try {
     return memcmp(reinterpret_cast<const void *>(at), bytes, 16) == 0;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+struct Look { int state; unsigned lights, entity, peds; };
+bool look(uintptr_t base, Look &o) { // SEH only: no destructors
+  __try {
+    const uint8_t *m = *reinterpret_cast<const uint8_t *const *>(base + kManagerPtrRva);
+    if (!m) return false;
+    o = {*reinterpret_cast<const int *>(m), *reinterpret_cast<const unsigned *>(m + 0x24),
+         *reinterpret_cast<const unsigned *>(m + 0x48), *reinterpret_cast<const unsigned *>(m + 0x3C)};
+    return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
@@ -73,6 +88,17 @@ void start() {
   g_live.store(false);
   g_asked.store(true);
   nat::activateLights();
+}
+
+// The lights share one entity in the world; its handle is -1 (or its low 17 bits
+// all set) while there is none, and then nothing is lit.
+std::string describe() {
+  Look l{};
+  if (!g_installed || !look(reinterpret_cast<uintptr_t>(getGameBase()), l)) return "the manager can't be read";
+  char b[160];
+  snprintf(b, sizeof(b), "manager state %d, %u lights, %s (%08X), %u people lit", l.state, l.lights,
+           (l.entity & 0x1FFFF) == 0x1FFFF ? "NOT in the world" : "in the world", l.entity, l.peds);
+  return b;
 }
 
 bool live() { return g_live.load(); }

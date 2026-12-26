@@ -327,6 +327,8 @@ inline std::vector<uint64_t> pedLook(Entity ped, bool bodyOnly = false) {
 // activate once, add a light, give it a preset (copies type, shape, colour,
 // brightness), then position, direction, colour (0..1), falloff, intensity
 // (the preset's brightness x the slider). Remove each, deactivate at the end.
+inline void enableLightsForPed(Entity ped) { vh::invoke<void>(0xC69645F312B47851ull, ped); }  // Photo Studio calls these for the player
+inline void disableLightsForPed(Entity ped) { vh::invoke<void>(0xE9017602FFA7F6F6ull, ped); }
 inline void activateLights() { vh::invoke<void>(0x8A1A5522F534D835ull); }
 inline int addLight() { return int(vh::invoke<uint32_t>(0x11368BCD95E31E73ull)); }
 inline void removeLight(int id) { vh::invoke<uint32_t>(0xF29380B47E3A6801ull, id); }
@@ -372,6 +374,10 @@ inline Vector3 lightColourGet(int id) { return vh::invoke<Vector3>(0xE8F471CCECC
 inline uint32_t lightPresetTitle(int preset) { return vh::invoke<uint32_t>(0x8869149D210074DDull, uint32_t(preset) & 0xFF); }
 
 // ---- Player ----
+inline bool radioOn(Entity veh) { return vh::invoke<int>(0x2D6C7D8A73506B74ull, veh, TRUE) & 1; } // _GET_ENTITY_RADIO_IS_ON
+inline void radio(Entity veh, bool on) { // _TURN_ENTITY_RADIO_ON / _OFF
+  vh::invoke<int>(on ? 0x31B01D2DA84EFE7Bull : 0xE762788D92177600ull, veh, FALSE);
+}
 inline int playerId() { return vh::invoke<int>(0xBE0F39BFDF49C015ull); }                 // PLAYER_ID
 inline bool playerControlOn() { return vh::invoke<bool>(0xBF3072E0CFFAE89Eull, playerId()); } // IS_PLAYER_CONTROL_ON
 inline void playerControl(bool on) {                                                     // SET_PLAYER_CONTROL

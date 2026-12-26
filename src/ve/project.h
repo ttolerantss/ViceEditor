@@ -70,6 +70,13 @@ struct Settings {
 };
 // Blend two settings (numbers lerp, switches and lists take a's until k = 1).
 Settings lerpSettings(const Settings &a, const Settings &b, float k);
+// The slope a value passes a keyframe with: d0 and d1 are its speeds over the h0
+// and h1 seconds before and after. It turns back or holds there: none.
+float passSlope(float d0, float h0, float d1, float h1);
+float hermite(float a, float b, float slopeA, float slopeB, float h, float u); // from a to b over h seconds, at u 0..1
+// Settings between b and c, `h[1]` seconds apart, at u 0..1, coming from a and
+// going on to d without stopping. a or d null: from or to a standstill.
+Settings glideSettings(const Settings *a, const Settings &b, const Settings &c, const Settings *d, const float h[3], float u);
 // `look` on the camera of `to`: all but its field of view, roll, focus distance and grid.
 void applyLook(Settings &to, const Settings &look);
 

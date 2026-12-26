@@ -522,6 +522,14 @@ static void ReadLook(float dt, float &yawDelta, float &pitchDelta) {
     s_LastGpRot = gr;
     s_HaveGpRot = true;
   }
+  if (ve::binds::flying()) {
+    using ve::binds::Act;
+    float turn = 60.0f * g_CamSensitivity * dt;
+    if (ve::binds::keyDown(Act::Fast)) turn *= 2.0f;
+    else if (ve::binds::keyDown(Act::Slow)) turn *= 0.25f;
+    yawDelta += turn * (ve::binds::amount(Act::TurnLeft) - ve::binds::amount(Act::TurnRight));
+    pitchDelta += turn * (ve::binds::amount(Act::TurnUp) - ve::binds::amount(Act::TurnDown));
+  }
   if (!g_MenuOpen) {
     float turn = 60.0f * g_CamSensitivity * dt;
     if (input::keyDown(VK_LEFT)) yawDelta += turn;
@@ -637,7 +645,9 @@ void UpdateFreeCamera() {
 
       // Roll: Q/E, pad LB/RB
       float rollDelta = 0.0f;
-      if (!g_MenuOpen) { // ViceEditor: Q/E switch tabs while its editor is open
+      if (ve::binds::flying()) // ViceEditor, editing its camera
+        rollDelta += 45.0f * dt * (ve::binds::amount(ve::binds::Act::RollRight) - ve::binds::amount(ve::binds::Act::RollLeft));
+      if (!g_MenuOpen) {
         if (input::keyDown('Q')) rollDelta -= 45.0f * dt;
         if (input::keyDown('E')) rollDelta += 45.0f * dt;
       }
@@ -696,13 +706,17 @@ void UpdateFreeCamera() {
     if (wheel) g_CamSpeed = std::max(g_MenuOpen ? 0.01f : 0.1f, std::min(20.0f, g_CamSpeed * powf(1.15f, float(wheel))));
 
     // ---- Translation ----
-    float moveForward = pad.ly, moveRight = pad.lx, moveUp = g_MenuOpen ? 0.0f : pad.rt - pad.lt; // ViceEditor: triggers scrub
+    float moveForward = pad.ly, moveRight = pad.lx, moveUp = g_MenuOpen ? 0.0f : pad.rt - pad.lt;
     if (ve::binds::keyDown(ve::binds::Act::Forward)) moveForward += 1.0f;
     if (ve::binds::keyDown(ve::binds::Act::Back)) moveForward -= 1.0f;
     if (ve::binds::keyDown(ve::binds::Act::Right)) moveRight += 1.0f;
     if (ve::binds::keyDown(ve::binds::Act::Left)) moveRight -= 1.0f;
-    if (ve::binds::keyDown(ve::binds::Act::Up)) moveUp += 1.0f;
-    if (ve::binds::keyDown(ve::binds::Act::Down)) moveUp -= 1.0f;
+    if (g_MenuOpen) { // ViceEditor: the triggers, as in Photo Studio, or Space and Ctrl
+      moveUp += ve::binds::amount(ve::binds::Act::Up) - ve::binds::amount(ve::binds::Act::Down);
+    } else {
+      if (ve::binds::keyDown(ve::binds::Act::Up)) moveUp += 1.0f;
+      if (ve::binds::keyDown(ve::binds::Act::Down)) moveUp -= 1.0f;
+    }
     float speedMult = 1.0f;
     if (ve::binds::keyDown(ve::binds::Act::Fast)) speedMult = 3.0f;
     else if (ve::binds::keyDown(ve::binds::Act::Slow)) speedMult = 0.25f;

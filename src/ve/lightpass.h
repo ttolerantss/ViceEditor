@@ -7,6 +7,7 @@
 // never look at that mode. So the step that starts photo mode is replaced, for
 // the editor's own request only, by the part of it that is about the lights.
 #pragma once
+#include <string>
 
 namespace ve::lightpass {
 // True once that step can be replaced. False: the lights must not be started.
@@ -15,6 +16,7 @@ bool ready();
 void start();
 // The lights asked for are there, without photo mode.
 bool live();
+std::string describe(); // the game's light manager as it is now, for the log
 // The editor is done with them. Nothing to undo: photo mode never began.
 void stop();
 } // namespace ve::lightpass

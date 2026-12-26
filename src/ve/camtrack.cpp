@@ -117,18 +117,47 @@ float ease(Transition tr, float u) {
   case Transition::Linear: return u;
   case Transition::EaseIn: return u * u;
   case Transition::EaseOut: return 1.f - (1.f - u) * (1.f - u);
-  case Transition::Smooth:
-  case Transition::Spline:
-  default: return u * u * (3.f - 2.f * u);
+  default: return u * u * (3.f - 2.f * u); // Smooth and Spline have their own, glide()
   }
 }
 
-Vector3 catmull(const Vector3 &p0, const Vector3 &p1, const Vector3 &p2, const Vector3 &p3, float u) {
-  float u2 = u * u, u3 = u2 * u;
-  auto f = [&](float a, float b, float c, float d) {
-    return 0.5f * (2 * b + (-a + c) * u + (2 * a - 5 * b + 4 * c - d) * u2 + (-a + 3 * b - 3 * c + d) * u3);
-  };
-  return game::vec(f(p0.x, p1.x, p2.x, p3.x), f(p0.y, p1.y, p2.y, p3.y), f(p0.z, p1.z, p2.z, p3.z));
+bool gliding(Transition t) { return t == Transition::Smooth || t == Transition::Spline; }
+
+// Does the camera pass key i without stopping? Every Smooth move used to slow to
+// a standstill at both its ends, so a row of them stopped at each keyframe.
+bool passes(const std::vector<Keyframe> &k, size_t i) {
+  return i > 0 && i + 1 < k.size() && gliding(k[i - 1].transition) && gliding(k[i].transition) &&
+         k[i].t - k[i - 1].t > 1e-3f && k[i + 1].t - k[i].t > 1e-3f;
+}
+
+struct P3 { float v[3]; };
+P3 of(const Vector3 &p) { return {{p.x, p.y, p.z}}; }
+
+// The speed and direction a point goes through `b` with, between a and c. Taken
+// as one: axis by axis, a corner would stop it. Never much faster than the slower
+// side, so it doesn't swing out past the keys; a hold on either side is a stop.
+P3 through(const P3 &a, const P3 &b, const P3 &c, float h0, float h1, bool wide) {
+  P3 m{};
+  float l0 = 0, l1 = 0, l = 0;
+  for (int i = 0; i < 3; ++i) {
+    const float d0 = (b.v[i] - a.v[i]) / h0, d1 = (c.v[i] - b.v[i]) / h1;
+    m.v[i] = (d0 * h1 + d1 * h0) / (h0 + h1);
+    l0 += d0 * d0;
+    l1 += d1 * d1;
+    l += m.v[i] * m.v[i];
+  }
+  const float most = (wide ? 3.f : 1.5f) * sqrtf(fminf(l0, l1)), len = sqrtf(l);
+  if (len > most)
+    for (float &v : m.v) v *= most / len;
+  return m;
+}
+
+// From b to c at u 0..1; a and d are the keys beside them, null where it stops.
+P3 glide(const P3 *a, const P3 &b, const P3 &c, const P3 *d, const float h[3], float u, bool wideIn, bool wideOut) {
+  const P3 in = a ? through(*a, b, c, h[0], h[1], wideIn) : P3{}, out = d ? through(b, c, *d, h[1], h[2], wideOut) : P3{};
+  P3 r;
+  for (int i = 0; i < 3; ++i) r.v[i] = hermite(b.v[i], c.v[i], in.v[i], out.v[i], h[1], u);
+  return r;
 }
 
 // Two mounted keys on one target: the move between them happens on the target,
@@ -155,45 +184,87 @@ bool evaluate(const ProjectClip &c, float t, Pose &out) {
     return true;
   }
   const Keyframe &a = k[i], &b = k[i + 1];
-  float span = b.t - a.t;
-  float u = span > 1e-4f ? (t - a.t) / span : 1.f;
-  float e = ease(a.transition, u);
+  const float span = b.t - a.t, u = span > 1e-4f ? (t - a.t) / span : 1.f;
+  const bool smooth = gliding(a.transition) && span > 1e-3f;
+  const bool from = smooth && passes(k, i), to = smooth && passes(k, i + 1);
+  const float h[3] = {from ? a.t - k[i - 1].t : 1.f, span, to ? k[i + 2].t - b.t : 1.f};
+  const Keyframe *before = from ? &k[i - 1] : nullptr, *after = to ? &k[i + 2] : nullptr;
+  // Both sides of a key must agree on how it is passed: wide only between two Spline moves.
+  const bool wideIn = from && a.transition == Transition::Spline && k[i - 1].transition == Transition::Spline;
+  const bool wideOut = to && a.transition == Transition::Spline && b.transition == Transition::Spline;
+  const float e = smooth ? 0.f : ease(a.transition, u);
+  auto blend = [&](const P3 *p0, const P3 &p1, const P3 &p2, const P3 *p3) {
+    if (smooth) return glide(p0, p1, p2, p3, h, u, wideIn, wideOut);
+    P3 r;
+    for (int n = 0; n < 3; ++n) r.v[n] = p1.v[n] + (p2.v[n] - p1.v[n]) * e;
+    return r;
+  };
+  const Settings s = smooth ? glideSettings(before ? &before->s : nullptr, a.s, b.s, after ? &after->s : nullptr, h, u)
+                            : lerpSettings(a.s, b.s, e);
+  // Angles run on from the key's own, the short way round.
+  auto next = [](const P3 &q, const P3 &r) {
+    P3 o;
+    for (int n = 0; n < 3; ++n) o.v[n] = q.v[n] + wrap(r.v[n] - q.v[n]);
+    return o;
+  };
+  // A neighbor that isn't on the same mount can't be measured against: carry on as this move goes.
+  auto onward = [](const P3 &q, const P3 &r, float ratio) {
+    P3 o;
+    for (int n = 0; n < 3; ++n) o.v[n] = q.v[n] + (q.v[n] - r.v[n]) * ratio;
+    return o;
+  };
   if (sameMount(a, b)) {
+    auto place = [](const Keyframe &q) { return P3{{q.pos[0], q.pos[1], q.pos[2]}}; };
+    auto angles = [](const Keyframe &q) { return P3{{q.rot[0], q.rot[1] + q.s.roll, q.rot[2]}}; };
+    const P3 p1 = place(a), p2 = place(b), r1 = angles(a), r2 = next(r1, angles(b));
+    P3 p0{}, p3{}, r0{}, r3{};
+    if (before) {
+      const bool on = sameMount(*before, a);
+      p0 = on ? place(*before) : onward(p1, p2, h[0] / h[1]);
+      r0 = on ? next(r1, angles(*before)) : onward(r1, r2, h[0] / h[1]);
+    }
+    if (after) {
+      const bool on = sameMount(b, *after);
+      p3 = on ? place(*after) : onward(p2, p1, h[2] / h[1]);
+      r3 = on ? next(r2, angles(*after)) : onward(r2, r1, h[2] / h[1]);
+    }
+    const P3 p = blend(before ? &p0 : nullptr, p1, p2, after ? &p3 : nullptr);
+    const P3 r = blend(before ? &r0 : nullptr, r1, r2, after ? &r3 : nullptr);
     Keyframe m = a;
-    const Keyframe &p0 = i > 0 && sameMount(k[i - 1], a) ? k[i - 1] : a;
-    const Keyframe &p3 = i + 2 < k.size() && sameMount(b, k[i + 2]) ? k[i + 2] : b;
-    auto at = [](const Keyframe &q) { return game::vec(q.pos[0], q.pos[1], q.pos[2]); };
-    Vector3 p = a.transition == Transition::Spline
-                    ? catmull(at(p0), at(a), at(b), at(p3), e)
-                    : game::vec(a.pos[0] + (b.pos[0] - a.pos[0]) * e, a.pos[1] + (b.pos[1] - a.pos[1]) * e,
-                                a.pos[2] + (b.pos[2] - a.pos[2]) * e);
-    m.pos[0] = p.x; m.pos[1] = p.y; m.pos[2] = p.z;
-    m.rot[0] = a.rot[0] + (b.rot[0] - a.rot[0]) * e;
-    m.rot[2] = a.rot[2] + wrap(b.rot[2] - a.rot[2]) * e;
-    float ra = a.rot[1] + a.s.roll, rb = b.rot[1] + b.s.roll;
-    m.s = lerpSettings(a.s, b.s, e);
-    m.rot[1] = ra + wrap(rb - ra) * e - m.s.roll;
+    m.s = s;
+    for (int n = 0; n < 3; ++n) m.pos[n] = p.v[n];
+    m.rot[0] = r.v[0];
+    m.rot[1] = r.v[1] - s.roll;
+    m.rot[2] = r.v[2];
     World w = resolve(m, t);
     out.pos = w.pos;
     out.pitch = w.pitch;
     out.yaw = w.yaw;
-    out.s = m.s;
+    out.s = s;
     out.s.roll = w.roll;
     return true;
   }
-  World wa = resolve(a, t), wb = resolve(b, t);
-  if (a.transition == Transition::Spline) {
-    World w0 = i > 0 ? resolve(k[i - 1], t) : wa;
-    World w3 = i + 2 < k.size() ? resolve(k[i + 2], t) : wb;
-    out.pos = catmull(w0.pos, wa.pos, wb.pos, w3.pos, e);
-  } else {
-    out.pos = game::vec(wa.pos.x + (wb.pos.x - wa.pos.x) * e, wa.pos.y + (wb.pos.y - wa.pos.y) * e,
-                        wa.pos.z + (wb.pos.z - wa.pos.z) * e);
+  auto angles = [](const World &w) { return P3{{w.pitch, w.roll, w.yaw}}; };
+  const World wa = resolve(a, t), wb = resolve(b, t);
+  const P3 p1 = of(wa.pos), p2 = of(wb.pos), r1 = angles(wa), r2 = next(r1, angles(wb));
+  P3 p0{}, p3{}, r0{}, r3{};
+  if (before) {
+    const World w = resolve(*before, t);
+    p0 = of(w.pos);
+    r0 = next(r1, angles(w));
   }
-  out.pitch = wa.pitch + (wb.pitch - wa.pitch) * e;
-  out.yaw = wa.yaw + wrap(wb.yaw - wa.yaw) * e;
-  out.s = lerpSettings(a.s, b.s, e);
-  if (a.mode == CamMode::Mounted || b.mode == CamMode::Mounted) out.s.roll = wa.roll + wrap(wb.roll - wa.roll) * e;
+  if (after) {
+    const World w = resolve(*after, t);
+    p3 = of(w.pos);
+    r3 = next(r2, angles(w));
+  }
+  const P3 p = blend(before ? &p0 : nullptr, p1, p2, after ? &p3 : nullptr);
+  const P3 r = blend(before ? &r0 : nullptr, r1, r2, after ? &r3 : nullptr);
+  out.pos = game::vec(p.v[0], p.v[1], p.v[2]);
+  out.pitch = r.v[0];
+  out.yaw = r.v[2];
+  out.s = s;
+  if (a.mode == CamMode::Mounted || b.mode == CamMode::Mounted) out.s.roll = r.v[1];
   return true;
 }
 
@@ -269,6 +340,7 @@ std::vector<int> g_ids;
 std::vector<int> g_presetSet; // the preset each was last given (-1 none)
 std::vector<unsigned> g_ownSet; // and which of its values were replaced since (Light::overrides)
 const ProjectClip *g_litClip = nullptr;
+std::vector<LightMark> g_marks;
 bool g_lightsOn = false;
 bool gameLights() {
   static const bool on = paths::iniInt("EditorLights", 1) == 1 && paths::iniInt("GameLights", 1) == 1;
@@ -288,6 +360,7 @@ namespace {
 constexpr unsigned long long kSettleMs = 500;
 unsigned long long g_readyAt = 0;
 bool g_inUse = false;
+Entity g_litPed{};
 bool lightsUsable() {
   if (g_inUse) return true;
   if (!g_lightsOn) {
@@ -306,6 +379,10 @@ bool lightsUsable() {
   if (GetTickCount64() - g_readyAt < kSettleMs) return false;
   g_inUse = true;
   game::log("lights: in use");
+  // As Photo Studio does on the way in: light the player's own character too.
+  game::log("lights: for the player's character");
+  g_litPed = game::playerPed();
+  nat::enableLightsForPed(g_litPed);
   return true;
 }
 int clampPreset(int p, int n) { return p < 0 ? 0 : (p >= n ? n - 1 : p); }
@@ -343,6 +420,8 @@ int lightPresets() {
 void clearLights() {
   // Only the lights go; the game keeps their presets, as nothing else was changed.
   for (int id : g_ids) nat::removeLight(id);
+  if (g_inUse && nat::exists(g_litPed)) nat::disableLightsForPed(g_litPed);
+  g_marks.clear();
   g_ids.clear();
   g_presetSet.clear();
   g_ownSet.clear();
@@ -354,6 +433,7 @@ void clearLights() {
 
 void drawLights(const ProjectClip &c, float t, const Pose &cam) {
   static const bool s_enabled = paths::iniInt("EditorLights", 1) == 1;
+  g_marks.clear();
   if (!s_enabled) return;
   if (gameLights() && !g_lightsOn && c.lights.empty()) return; // nothing to light yet
   if (gameLights() && !lightsUsable()) return;                 // presets still loading
@@ -363,6 +443,9 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
     for (int &p : g_presetSet) p = -1;
   }
   const size_t want = gameLights() ? std::min<size_t>(c.lights.size(), 5) : c.lights.size(); // the game's cap
+  static int s_tellIn = 0; // ticks until the log says how a new light ended up
+  const bool tell = s_tellIn && --s_tellIn == 0;
+  if (tell) game::log("lights: %s", lightpass::describe().c_str());
   if (gameLights()) {
     while (g_ids.size() < want) {
       int id = nat::addLight();
@@ -374,6 +457,7 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
       g_presetSet.push_back(p);
       g_ownSet.push_back(0);
       game::log("lights: added game light %d (preset %d of %d)", id, p, n);
+      s_tellIn = 30;
     }
     while (g_ids.size() > want) {
       nat::removeLight(g_ids.back());
@@ -395,6 +479,13 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
     } else if (l.mode == LightMode::Camera) {
       p = localToWorld(cam.pos, cam.yaw, l.pos);
     }
+    Vector3 d = dirFrom(l.aim[0], l.aim[1]);
+    if (l.aimAtTarget && haveTarget) {
+      float dx = tp.x - p.x, dy = tp.y - p.y, dz = tp.z + 0.6f - p.z;
+      float m = sqrtf(dx * dx + dy * dy + dz * dz);
+      if (m > 0.01f) d = game::vec(dx / m, dy / m, dz / m);
+    }
+    if (l.mode != LightMode::Attached || haveTarget) g_marks.push_back({int(i), p, d, l.on});
     if (!gameLights()) {
       if (placed) nat::light(p, l.rgb[0], l.rgb[1], l.rgb[2], l.range, l.intensity);
       continue;
@@ -412,12 +503,6 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
     nat::lightVisible(id, placed);
     if (!placed) continue;
     g_ownSet[i] = own;
-    Vector3 d = dirFrom(l.aim[0], l.aim[1]);
-    if (l.aimAtTarget && haveTarget) {
-      float dx = tp.x - p.x, dy = tp.y - p.y, dz = tp.z + 0.6f - p.z;
-      float m = sqrtf(dx * dx + dy * dy + dz * dz);
-      if (m > 0.01f) d = game::vec(dx / m, dy / m, dz / m);
-    }
     // Direction and tangent from one frame, rolled about the aim (Rotation row: roll = v - 90).
     float hx = d.y, hy = -d.x, hn = sqrtf(hx * hx + hy * hy);
     Vector3 right = hn > 0.001f ? game::vec(hx / hn, hy / hn, 0.f) : game::vec(1.f, 0.f, 0.f);
@@ -447,7 +532,49 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
     float I = nat::easingLerp(nat::lightPresetCurve(preset), slider, 0.001f, nat::lightPresetMax(preset));
     if (nat::lightPresetAreaScaled(preset)) I *= nat::lightAreaHeight(id) * nat::lightAreaWidth(id);
     nat::lightIntensity(id, I);
+    if (tell) {
+      const float cx = p.x - cam.pos.x, cy = p.y - cam.pos.y, cz = p.z - cam.pos.z;
+      game::log("lights: light %d at %.1f %.1f %.1f, %.1f m from the camera, %.1f m from its target, brightness %.2f, reach %.1f m", id,
+                p.x, p.y, p.z, sqrtf(cx * cx + cy * cy + cz * cz), haveTarget ? distanceTo(l.target, t, p) : -1.f, I, nat::lightFalloffGet(id));
+    }
   }
+}
+
+const std::vector<LightMark> &lightMarks() { return g_marks; }
+
+void moveLight(Light &l, const Vector3 &to, float t, const Pose &cam) {
+  Vector3 tp;
+  float th = 0;
+  l.pos[0] = to.x; l.pos[1] = to.y; l.pos[2] = to.z;
+  if (l.mode == LightMode::Attached && targetFrame(l.target, t, tp, th)) worldToLocal(tp, th, to, l.pos);
+  else if (l.mode == LightMode::Camera) worldToLocal(cam.pos, cam.yaw, to, l.pos);
+}
+
+// Photo Studio's Add Light: halfway from the camera to the subject, pointed at it,
+// or a meter ahead of the camera when that isn't in the picture. Its subject is
+// close by. Ours may be a car across the road, so it stays within a few meters of
+// it and reaches past it: 2.5 m of reach from 10 m off lit nothing at all.
+void placeLight(Light &l, float t, const Pose &cam) {
+  Vector3 tp;
+  float th = 0, sx = 0, sy = 0;
+  if (targetFrame(l.target, t, tp, th)) {
+    tp.z += 0.6f;
+    const float dx = cam.pos.x - tp.x, dy = cam.pos.y - tp.y, dz = cam.pos.z - tp.z, away = sqrtf(dx * dx + dy * dy + dz * dz);
+    const float off = std::min(away * 0.5f, 4.f), k = away > 0.01f ? off / away : 0.f;
+    const Vector3 at = game::vec(tp.x + dx * k, tp.y + dy * k, tp.z + dz * k);
+    if (off > 0.2f && game::worldToScreen(at, &sx, &sy)) {
+      l.aimAtTarget = true;
+      l.softness = std::max(2.5f, ceilf(off * 2.f * 2.f) * 0.5f);
+      moveLight(l, at, t, cam);
+      return;
+    }
+  }
+  const Vector3 d = dirFrom(cam.pitch, cam.yaw);
+  l.aimAtTarget = false;
+  l.aim[0] = cam.pitch;
+  l.aim[1] = cam.yaw;
+  l.softness = 8.f;
+  moveLight(l, game::vec(cam.pos.x + d.x, cam.pos.y + d.y, cam.pos.z + d.z), t, cam);
 }
 
 float distanceTo(int target, float t, const Vector3 &from) {

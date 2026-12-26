@@ -25,6 +25,7 @@ const Item kSettings[] = {
     {"RecordVehicleRadius", "150", "How far away vehicles are recorded, in metres"},
     {"RecordVehicles", "40", "Most vehicles recorded"},
     {"RecordSound", "1", "Record the game's sound with the clip (1 on, 0 off). Never your microphone or other programs"},
+    {"RecordRadio", "1", "0 switches your car's radio off while a clip records, so it isn't in the clip's sound"},
     {"Pictures", "1", "Take a picture of each clip and project for the menus (1 on, 0 off)"},
     {nullptr, nullptr, "EDITOR"},
     {"EditorCameraSpeed", "0.15", "Camera speed. The editor saves it here when it closes"},

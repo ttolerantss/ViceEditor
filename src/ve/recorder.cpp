@@ -73,6 +73,7 @@ int g_fuller = 0; // peds whose clothes were read again with more pieces
 size_t g_asker = 0; // whose surroundings are looked at next (see lookFurther)
 int g_further = 0;  // cars first seen that way
 bool g_recState = true, g_recWeapons = true, g_recCamera = true, g_recSound = true;
+bool g_noRadio = false; // RecordRadio=0
 int g_impacts = 0; // bullets seen to land
 int g_hitches = 0; // samples whose time was corrected (see catchUp)
 float g_nextWorld = 0;
@@ -560,6 +561,20 @@ void init() {
   pose::install();
 }
 
+// The radio is part of the sound the game plays, so it can't be taken out of a
+// clip afterwards. With RecordRadio=0 the car's own is off while one records.
+Entity g_radioCar{};
+void quietRadio() {
+  static ULONGLONG s_next = 0;
+  if (GetTickCount64() < s_next) return;
+  s_next = GetTickCount64() + 250; // the game may turn it on again, or the car change
+  const Entity car = game::playerVehicle();
+  if (!nat::exists(car) || !nat::radioOn(car)) return;
+  nat::radio(car, false);
+  if (!(car == g_radioCar)) game::log("recorder: the car's radio is off while recording");
+  g_radioCar = car;
+}
+
 bool recording() { return g_recording; }
 float elapsed() { return g_time; }
 std::string lastSaved() { return g_lastSaved; }
@@ -601,6 +616,9 @@ void start() {
   g_nextSample = 0;
   g_nextWorld = 0;
   releaseTracked();
+  g_radioCar = Entity{};
+  g_noRadio = paths::iniInt("RecordRadio", 1) == 0; // the main menu changes it
+  if (g_noRadio) quietRadio();
   if (g_recSound) sound::startRecording();
   game::log("recording to %s", g_path.c_str());
 }
@@ -608,6 +626,8 @@ void start() {
 void stop() {
   if (!g_recording) return;
   g_recording = false;
+  if (nat::exists(g_radioCar)) nat::radio(g_radioCar, true);
+  g_radioCar = Entity{};
   gameui::promptUpdate(false);
   uint32_t frames = g_writer.frames();
   int peds = 0, posed = 0;
@@ -665,6 +685,7 @@ void tick() {
   float dt = game::tickDt();
   g_time += dt;
   sound::mark(g_time);
+  if (g_noRadio) quietRadio();
   if (g_time + 1e-4f >= g_nextSample) {
     sample();
     g_nextSample += 1.0f / g_rate;

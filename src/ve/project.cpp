@@ -59,6 +59,36 @@ Settings lerpSettings(const Settings &a, const Settings &b, float k) {
   return o;
 }
 
+float passSlope(float d0, float h0, float d1, float h1) {
+  if (d0 * d1 <= 0.f) return 0.f;
+  const float m = (d0 * h1 + d1 * h0) / (h0 + h1), most = 3.f * fminf(fabsf(d0), fabsf(d1)); // or it would overshoot
+  return fmaxf(-most, fminf(most, m));
+}
+
+float hermite(float a, float b, float slopeA, float slopeB, float h, float u) {
+  const float u2 = u * u, u3 = u2 * u;
+  return a * (2.f * u3 - 3.f * u2 + 1.f) + b * (3.f * u2 - 2.f * u3) + h * (slopeA * (u3 - 2.f * u2 + u) + slopeB * (u3 - u2));
+}
+
+Settings glideSettings(const Settings *a, const Settings &b, const Settings &c, const Settings *d, const float h[3], float u) {
+  static float Settings::*const kValues[] = {
+      &Settings::fov, &Settings::roll, &Settings::focusDistance, &Settings::aperture, &Settings::shutter, &Settings::shake,
+      &Settings::filterIntensity, &Settings::exposure, &Settings::contrast, &Settings::saturation, &Settings::gamma,
+      &Settings::shadows, &Settings::highlights, &Settings::temperature, &Settings::tint, &Settings::vignette,
+      &Settings::grain, &Settings::bloom, &Settings::lensFlare, &Settings::chromatic};
+  Settings o = u >= 1.f ? c : b; // switches and lists
+  for (float Settings::*v : kValues) {
+    const bool far_ = v == &Settings::focusDistance; // by ratio: 1 to 2 m is as far as 10 to 20
+    auto get = [&](const Settings &s) { return far_ ? logf(fmaxf(s.*v, 0.05f)) : s.*v; };
+    const float p = get(b), q = get(c), slope = (q - p) / h[1];
+    const float in = a ? passSlope((p - get(*a)) / h[0], h[0], slope, h[1]) : 0.f;
+    const float out = d ? passSlope(slope, h[1], (get(*d) - q) / h[2], h[2]) : 0.f;
+    const float r = hermite(p, q, in, out, h[1], u);
+    o.*v = far_ ? expf(r) : r;
+  }
+  return o;
+}
+
 void applyLook(Settings &to, const Settings &look) {
   Settings s = look;
   s.fov = to.fov;

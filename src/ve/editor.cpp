@@ -8,6 +8,7 @@
 #include "capture.h"
 #include "effects.h"
 #include "exporter.h"
+#include "held.h"
 #include "hudhide.h"
 #include "input.h"
 #include "lens.h"
@@ -64,10 +65,10 @@ struct Repeat {
 };
 Repeat g_rUp{0.5, 0.15}, g_rDown{0.5, 0.15}, g_rLeft{0.35, 0.075}, g_rRight{0.35, 0.075}, g_rScrubL, g_rScrubR;
 
-bool up() { return g_rUp.step(input::keyDown(VK_UP) || input::padDown(DUp)); }
-bool down() { return g_rDown.step(input::keyDown(VK_DOWN) || input::padDown(DDown)); }
-bool left() { return g_rLeft.step(input::keyDown(VK_LEFT) || input::padDown(DLeft)); }
-bool right() { return g_rRight.step(input::keyDown(VK_RIGHT) || input::padDown(DRight)); }
+bool up() { return g_rUp.step((input::keyDown(VK_UP) && !binds::flightKey(VK_UP)) || input::padDown(DUp)); }
+bool down() { return g_rDown.step((input::keyDown(VK_DOWN) && !binds::flightKey(VK_DOWN)) || input::padDown(DDown)); }
+bool left() { return g_rLeft.step((input::keyDown(VK_LEFT) && !binds::flightKey(VK_LEFT)) || input::padDown(DLeft)); }
+bool right() { return g_rRight.step((input::keyDown(VK_RIGHT) && !binds::flightKey(VK_RIGHT)) || input::padDown(DRight)); }
 // The pointer, in the interface's own coordinates. Off while the camera is
 // being flown (the mouse aims it) and while the interface is hidden.
 struct Pointer {
@@ -105,6 +106,11 @@ std::string moveKeys() { // "WASD"
   for (const std::string &one : k) letters = letters && one.size() == 1;
   for (const std::string &one : k) s += (s.empty() || letters ? "" : " ") + one;
   return s;
+}
+
+std::string turnKeys() {
+  const std::string l = binds::keyLabel(Act::TurnLeft), r = binds::keyLabel(Act::TurnRight), u = binds::keyLabel(Act::TurnUp), d = binds::keyLabel(Act::TurnDown);
+  return l == "Left" && r == "Right" && u == "Up" && d == "Down" ? "Arrows" : l + " " + r + " " + u + " " + d;
 }
 
 // ---- State -------------------------------------------------------------------
@@ -466,17 +472,21 @@ void openProject(Project p);
 void screenMain() {
   backdrop();
   header("Main Menu", nullptr);
-  static const char *items[] = {"Create New Project", "Load Project", "Clip Management", "Exit ViceEditor"};
+  static const char *items[] = {"Create New Project", "Load Project", "Clip Management", "Radio in Recordings", "Exit ViceEditor"};
   static const char *desc[] = {
       "Start a new project from your recorded clips. Name it, pick the clips, then place cameras, set the look and "
       "export.",
       "Continue a project you saved earlier.",
       "Review, rename and delete the clips you have recorded. Clips are kept in the ViceEditor\\Clips folder next to "
       "the mod.",
+      "Off: your car's radio is switched off while a clip records, and comes back on afterwards. A clip recorded with "
+      "the radio on keeps it: it is part of the clip's sound.",
       "Leave ViceEditor and go back to the game."};
   std::vector<std::string> v(std::begin(items), std::end(items));
   float bx = 96.f, by = 240.f, bw = 544.f;
-  int pick = list(v, nullptr, bx, by, bw, 8);
+  static bool s_radio = paths::iniInt("RecordRadio", 1) == 1;
+  const std::vector<std::string> values = {"", "", "", s_radio ? "On" : "Off", ""};
+  int pick = list(v, &values, bx, by, bw, 8);
   float px = bx + bw + 48.f;
   std::string body = desc[g_focus];
   if (g_focus == 2 || g_focus == 0) {
@@ -522,7 +532,10 @@ void screenMain() {
   } else if (pick == 2) {
     refreshClips();
     go(Screen::Clips);
-  } else if (pick == 3 || back()) {
+  } else if (pick == 3) {
+    s_radio = !s_radio;
+    paths::iniSet("RecordRadio", s_radio ? "1" : "0");
+  } else if (pick == 4 || back()) {
     close();
   }
 }
@@ -1002,8 +1015,8 @@ void setEditCamera(bool on) {
     saveUndo(""); // so undo can bring this view back
     g_editStep = g_undo.size();
     g_playing = false;
-    say(padConnected() ? "Editing the camera: use the sticks. B when done."
-                       : "Editing the camera: " + moveKeys() + " and mouse. " + binds::keyLabel(Act::EditCamera) + " or Esc when done.", 4.f);
+    say(padConnected() ? "Editing the camera. B when done."
+                       : "Editing the camera. " + binds::keyLabel(Act::EditCamera) + " or Esc when done.", 4.f);
   } else {
     Step now = stepNow();
     const camtrack::Pose &a = g_undo.empty() ? now.view : g_undo.back().view, &b = now.view;
@@ -1305,6 +1318,25 @@ Row toggleRow(const char *label, const char *desc, bool *v) {
   return r;
 }
 
+camtrack::Pose viewNow() {
+  camtrack::Pose p;
+  session::cameraState(p.pos, p.pitch, p.yaw);
+  return p;
+}
+
+// Where a light is, seen from the camera: lights are easily lost behind it.
+std::string lightWhere(int i) {
+  for (const camtrack::LightMark &m : camtrack::lightMarks())
+    if (m.index == i) {
+      const camtrack::Pose c = viewNow();
+      const float dx = m.pos.x - c.pos.x, dy = m.pos.y - c.pos.y, dz = m.pos.z - c.pos.z;
+      float sx = 0, sy = 0;
+      return " It is " + num(sqrtf(dx * dx + dy * dy + dz * dz), "%.1f m") + " from the camera" +
+             (game::worldToScreen(m.pos, &sx, &sy) ? "." : ", out of view.");
+    }
+  return "";
+}
+
 std::vector<Row> rowsFor(int tab) {
   std::vector<Row> rows;
   ProjectClip *pc = session::pclip();
@@ -1314,7 +1346,7 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = "Edit Camera";
-      r.desc = "On: the mouse and " + moveKeys() + " (or the sticks) move the camera. Off: the mouse is a pointer. (" + binds::keyLabel(Act::EditCamera) + ")";
+      r.desc = "On: move the camera, with the controls shown along the bottom. Off: the mouse is a pointer. (" + binds::keyLabel(Act::EditCamera) + ")";
       r.value = [] { return std::string(g_editCam ? "On" : "Off"); };
       r.toggle = [] { return g_editCam; };
       r.adjust = [](int) { setEditCamera(!g_editCam); };
@@ -1515,7 +1547,7 @@ std::vector<Row> rowsFor(int tab) {
         l.target = g_newTarget;
         l.preset = 0;      // Stage Light
         l.level = 50;
-        l.softness = 2.5f; // the game's falloff for a new light
+        camtrack::placeLight(l, g_t, viewNow());
         pc->lights.push_back(l);
         g_light = int(pc->lights.size()) - 1;
       };
@@ -1546,7 +1578,7 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = "Light";
-      r.desc = "Which light to edit.";
+      r.desc = "Which light to edit." + lightWhere(g_light);
       r.value = [pc] { return std::to_string(g_light + 1) + " / " + std::to_string(pc->lights.size()); };
       r.adjust = [pc](int d) { g_light = (g_light + d + int(pc->lights.size())) % int(pc->lights.size()); };
       rows.push_back(r);
@@ -1736,25 +1768,11 @@ std::vector<Row> rowsFor(int tab) {
       r.label = "Snap to Camera";
       r.desc = "Move the light to where the camera is.";
       r.activate = [&l] {
-        Vector3 cp;
-        float p, y;
-        session::cameraState(cp, p, y);
-        l.aim[0] = p; // the light faces where the camera looks
-        l.aim[1] = y;
+        const camtrack::Pose c = viewNow();
+        l.aim[0] = c.pitch; // the light faces where the camera looks
+        l.aim[1] = c.yaw;
         if (l.mode == LightMode::Camera) { l.pos[0] = 0; l.pos[1] = 0.5f; l.pos[2] = 0; return; }
-        if (l.mode == LightMode::World) { l.pos[0] = cp.x; l.pos[1] = cp.y; l.pos[2] = cp.z; return; }
-        Vector3 tp;
-        float th = 0;
-        int id = l.target;
-        if (id < 0)
-          for (const auto &t : replay::targets())
-            if (t.kind == EntityKind::Player) id = int(t.id);
-        if (id >= 0 && replay::targetPose(uint32_t(id), g_t, tp, th)) {
-          float h = th * game::kDeg2Rad, c = cosf(h), sn = sinf(h), dx = cp.x - tp.x, dy = cp.y - tp.y;
-          l.pos[0] = dx * c + dy * sn;
-          l.pos[1] = -dx * sn + dy * c;
-          l.pos[2] = cp.z - tp.z;
-        }
+        camtrack::moveLight(l, c.pos, g_t, c);
       };
       rows.push_back(r);
     }
@@ -2078,6 +2096,40 @@ void drawGuides(const Settings &s) {
       line(fx + fw * float(i) / 3.f, fy, fx + fw * float(i) / 3.f, fy + fh, withAlpha(col::Text, 0.35f), 1.f);
       line(fx, fy + fh * float(i) / 3.f, fx + fw, fy + fh * float(i) / 3.f, withAlpha(col::Text, 0.35f), 1.f);
     }
+}
+
+// On the Lighting tab: a lamp where each light is, with a line the way it points.
+// Drawn over the scene, so one inside a car or behind a wall shows too.
+void drawLightMarks() {
+  for (const camtrack::LightMark &m : camtrack::lightMarks()) {
+    float x = 0, y = 0;
+    if (!game::worldToScreen(m.pos, &x, &y)) continue;
+    x *= W();
+    y *= H();
+    const bool here = m.index == g_light;
+    const uint32_t c = withAlpha(here ? col::Accent : col::Text, m.on ? 1.f : 0.45f), ink = withAlpha(col::Ink, 0.75f);
+    const float r = here ? 15.f : 11.f;
+    float ex = 0, ey = 0;
+    if (game::worldToScreen(game::vec(m.pos.x + m.dir.x, m.pos.y + m.dir.y, m.pos.z + m.dir.z), &ex, &ey)) {
+      ex *= W();
+      ey *= H();
+      line(x, y, ex, ey, ink, 6.f);
+      line(x, y, ex, ey, c, 3.f);
+      const float dx = ex - x, dy = ey - y, len = sqrtf(dx * dx + dy * dy);
+      if (len > r + 14.f) { // its arrow head
+        const float ux = dx / len, uy = dy / len, a = 11.f;
+        line(ex, ey, ex - ux * a - uy * a * 0.6f, ey - uy * a + ux * a * 0.6f, c, 3.f);
+        line(ex, ey, ex - ux * a + uy * a * 0.6f, ey - uy * a - ux * a * 0.6f, c, 3.f);
+      }
+    }
+    for (int i = 0; i < 8; ++i) { // rays
+      const float s = sinf(float(i) * 0.785398f), k = cosf(float(i) * 0.785398f);
+      line(x + k * (r + 4.f), y + s * (r + 4.f), x + k * (r + 10.f), y + s * (r + 10.f), c, 2.5f);
+    }
+    rect(x - r - 2.f, y - r - 2.f, r * 2.f + 4.f, r * 2.f + 4.f, ink, r + 2.f);
+    rect(x - r, y - r, r * 2.f, r * 2.f, c, r);
+    text(std::to_string(m.index + 1), x, y - (here ? 12.f : 10.f), Font::Bold, here ? 20.f : 16.f, col::Ink, Center);
+  }
 }
 
 // The project timeline: every clip end to end (trimmed, at its playback speed,
@@ -2518,13 +2570,14 @@ void drawPanel(const std::vector<Row> &rows) {
   panel(px, py, pw, ph);
   // Tabs: L1 [..] R1, the strip squeezed to fit between the two glyphs.
   float tx = px + 20.f;
-  tx += glyph(tx, py + 18.f, g("Q", "LB"), 16.f) + 14.f;
-  float rbW = glyphWidth(g("E", "RB"), 16.f), rbX = px + pw - 20.f - rbW;
+  const bool tabKeys = !g_editCam; // they roll the camera then
+  tx += (tabKeys ? glyph(tx, py + 18.f, g(Act::PrevTab), 16.f) : glyphWidth(g(Act::PrevTab), 16.f)) + 14.f;
+  float rbW = glyphWidth(g(Act::NextTab), 16.f), rbX = px + pw - 20.f - rbW;
   static const bool s_lightsTab = paths::iniInt("EditorLights", 1) == 1;
   static const char *kTabsNoLights[] = {"CAMERA", "EFFECTS", "CLIP", "EXPORT"};
   if (s_lightsTab) tabStrip(tx, py + 18.f, kTabs, 5, g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
   else tabStrip(tx, py + 18.f, kTabsNoLights, 4, g_tab > 2 ? g_tab - 1 : g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
-  glyph(rbX, py + 18.f, g("E", "RB"), 16.f);
+  if (tabKeys) glyph(rbX, py + 18.f, g(Act::NextTab), 16.f);
   text(kTitles[g_tab], px + 24.f, py + 62.f, Font::Condensed, 34.f, col::Text);
   if (Keyframe *k = keyHere()) {
     (void)k;
@@ -2741,7 +2794,16 @@ void screenProject() {
       if (r.set) r.set(clampf((g_ptr.x - (kPx + kPw - 24.f - kSliderW)) / kSliderW, 0.f, 1.f));
     } else if (step && r.adjust) {
       if (undoable) saveUndo(r.label);
+      static double s_stepAt = 0;
+      const double now = game::now(), gap = now - s_stepAt;
+      s_stepAt = now;
+      const float before = r.slider ? r.slider() : 0.f;
       r.adjust(step);
+      if (r.slider) { // held: faster and faster
+        const Repeat &key = step < 0 ? g_rLeft : g_rRight;
+        const int more = held::extra(key.since < 0 ? 0.f : float(now - key.since), float(gap), fabsf(r.slider() - before));
+        if (more) r.adjust(step * more);
+      }
     } else if (act && r.activate) {
       if (undoable) saveUndo(r.label);
       r.activate();
@@ -3054,6 +3116,7 @@ void screenProject() {
     if (vui::time() - g_hideUiAt < 2.f) hintsBar({{"Show UI", g(Act::HideUI)}}, true);
     return;
   }
+  if (g_tab == 2) drawLightMarks();
   drawPanel(rows);
   const float px = kPx, py = kPy, pw = kPw;
   if (!g_message.empty() && game::now() < g_messageUntil) { // beside the panel, on ink so it reads over the scene
@@ -3066,8 +3129,11 @@ void screenProject() {
   std::vector<std::pair<std::string, std::string>> hints;
   if (g_editCam) {
     hints = {{"Done", padConnected() ? "B" : binds::keyLabel(Act::EditCamera)}, {keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)}};
-    if (!padConnected()) hints.push_back({"Speed", "Wheel"}); // with a controller, the Speed row
-    hints.insert(hints.end(), {{"Look", g("Mouse", "R")}, {"Move", padConnected() ? "L" : moveKeys()}});
+    if (!padConnected()) hints.insert(hints.end(), {{"Speed", "Wheel"}, {"Zoom", g(Act::ZoomOut, Act::ZoomIn)}}); // with a controller, their rows
+    hints.insert(hints.end(), {{"Roll", g(Act::RollLeft, Act::RollRight)},
+                               {"Look", padConnected() ? std::string("R") : "Mouse / " + turnKeys()},
+                               {"Down / Up", g(Act::Down, Act::Up)},
+                               {"Move", padConnected() ? "L" : moveKeys()}});
   } else {
     hints = {{"Back", g("Esc", "B")}, {"Hide UI", g(Act::HideUI)}};
     if (!g_undo.empty()) hints.push_back({"Undo", binds::hasPad(Act::Undo) ? g(Act::Undo) : binds::keyLabel(Act::Undo)});

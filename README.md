@@ -41,7 +41,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 
 **Record**
 - Press **F5**, or hold **RB + D-pad Right**, to start and stop. A prompt in the bottom right shows that you're recording.
-- Clips keep people's full body movement, clothes, weapons and shots, and vehicles with their parts, paint, lights, wheels, doors and damage. The game's sound is saved beside each clip.
+- Clips keep people's full body movement, clothes, weapons and shots, and vehicles with their parts, paint, lights, wheels, doors and damage. The game's sound is saved beside each clip; turn Radio in Recordings off in the main menu to leave your car's radio out of it.
 
 **Edit**
 - Open **Vice Editor** from the pause menu. The menus are drawn in the game's own style.
@@ -111,11 +111,15 @@ These are the defaults. Nearly all of them can be changed in [ViceEditor.ini](#s
 | Action | Keyboard | Controller |
 |---|---|---|
 | Edit Camera on / off (the camera only moves while it is on) | F, or the first Camera row | A on the first Camera row; B also ends it |
-| Fly the camera (Edit Camera on) | WASD + mouse, Space / Ctrl up and down | sticks (no up/down on the pad in the editor: the triggers scrub) |
-| Switch tab | Q / E (roll is on the Roll row) | LB / RB |
-| Choose or change a setting | arrows | D-pad |
+| Move the camera (Edit Camera on, as are the next four) | WASD; Shift faster, Alt slower | left stick |
+| Turn the camera | mouse, or the arrows | right stick |
+| Camera down / up | Ctrl / Space | LT / RT |
+| Roll the camera | Q / E | LB / RB |
+| Camera speed; zoom | wheel; - and + | Speed and Field of View rows |
+| Switch tab (Edit Camera off) | Q / E | LB / RB |
+| Choose or change a setting; held, sliders speed up | arrows (Edit Camera off) | D-pad |
 | Play / pause | P | X |
-| Scrub | Z / C (Shift for single frames) | LT / RT |
+| Scrub | Z / C (Shift for single frames) | LT / RT (Edit Camera off) |
 | Jump to the next stop: keyframe, speed point, clip start / end, then the clip beside it | [ and ] (or Home / End) | LT+LB / RT+RB |
 | Undo / redo | Ctrl+Z / Ctrl+Y | |
 | Move the playhead, trim, move a keyframe | drag on the timeline (Edit Camera off); the playhead by its head or anywhere on the track | Clip tab: Set Start / End Here |

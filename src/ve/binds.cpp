@@ -41,8 +41,14 @@ const Def kDefs[] = {
     {Act::Back, "KeyMoveBack", "S", nullptr, nullptr, 1, "Fly back"},
     {Act::Left, "KeyMoveLeft", "A", nullptr, nullptr, 1, "Fly left"},
     {Act::Right, "KeyMoveRight", "D", nullptr, nullptr, 1, "Fly right"},
-    {Act::Up, "KeyMoveUp", "Space", nullptr, nullptr, 1, "Fly up"},
-    {Act::Down, "KeyMoveDown", "Ctrl", nullptr, nullptr, 1, "Fly down"},
+    {Act::Up, "KeyMoveUp", "Space", "PadMoveUp", "RT", 1, "Fly up"},
+    {Act::Down, "KeyMoveDown", "Ctrl", "PadMoveDown", "LT", 1, "Fly down"},
+    {Act::TurnLeft, "KeyTurnLeft", "Left", nullptr, nullptr, 1, "Turn the camera left"},
+    {Act::TurnRight, "KeyTurnRight", "Right", nullptr, nullptr, 1, "Turn the camera right"},
+    {Act::TurnUp, "KeyTurnUp", "Up", nullptr, nullptr, 1, "Turn the camera up"},
+    {Act::TurnDown, "KeyTurnDown", "Down", nullptr, nullptr, 1, "Turn the camera down"},
+    {Act::RollLeft, "KeyRollLeft", "Q", "PadRollLeft", "LB", 1, "Roll the camera left"},
+    {Act::RollRight, "KeyRollRight", "E", "PadRollRight", "RB", 1, "Roll the camera right"},
     {Act::Fast, "KeyMoveFast", "Shift", nullptr, nullptr, 1, "Held: fly faster"},
     {Act::Slow, "KeyMoveSlow", "Alt", nullptr, nullptr, 1, "Held: fly slower"},
     {Act::ZoomIn, "KeyZoomIn", "Equals, NumPlus", nullptr, nullptr, 1, "Zoom the camera in; with Edit Camera off, the timeline"},
@@ -160,12 +166,27 @@ bool vkPressed(int vk) {
   return false;
 }
 bool g_flying = false;
+bool flight(int act) { return act >= int(Act::Forward) && act <= int(Act::ZoomOut); }
 bool offInFlight(int act) { return g_flying && (act == int(Act::Split) || act == int(Act::Copy) || act == int(Act::Paste)); }
+bool flightVk(int vk) {
+  for (int i = int(Act::Forward); i <= int(Act::ZoomOut); ++i)
+    for (const Key &k : g_keys[i])
+      if (k.vk == vk && !k.mods) return true;
+  return false;
+}
+bool flightBits(uint32_t bits) {
+  for (int i = int(Act::Forward); i <= int(Act::ZoomOut); ++i)
+    if (g_pads[i].bits & bits) return true;
+  return false;
+}
+// Shift is finer scrubbing and faster flying at once, by design.
+bool yields(int act) { return g_flying && !flight(act) && act != int(Act::ScrubFine) && kDefs[act].where == 1; }
 
 bool keyOn(Act a, bool edge) {
   if (offInFlight(int(a))) return false;
   for (const Key &k : g_keys[int(a)]) {
     if (!(edge ? vkPressed(k.vk) : input::keyDown(k.vk))) continue;
+    if (!k.mods && yields(int(a)) && flightVk(k.vk)) continue;
     unsigned held = modsHeld();
     if (k.mods) {
       if (held == k.mods) return true;
@@ -184,6 +205,7 @@ bool keyOn(Act a, bool edge) {
 bool padOn(Act a, bool edge) {
   const PadCombo &p = g_pads[int(a)];
   if (!p.bits || (g_pad & p.bits) != p.bits) return false;
+  if (yields(int(a)) && flightBits(p.bits)) return false;
   if (!edge) return true;
   if (g_padWas & p.last) return false;
   // LB alone isn't LT+LB.
@@ -199,6 +221,7 @@ void warnShared() {
   for (int i = 0; i < kCount; ++i)
     for (int j = i + 1; j < kCount; ++j) {
       if (kDefs[i].where != kDefs[j].where || kDefs[i].where == 2) continue; // the menus are separate screens
+      if (flight(i) != flight(j)) continue; // the camera's while it is flown, the other's when it isn't
       if (g_pads[i].bits && g_pads[i].bits == g_pads[j].bits)
         game::log("ViceEditor.ini: %s and %s are the same buttons", kDefs[i].padSetting, kDefs[j].padSetting);
       if (kDefs[i].act == Act::ScrubFine) continue; // Shift: finer scrubbing and faster flying, by design
@@ -301,6 +324,15 @@ void newFrame() {
 }
 
 void flying(bool on) { g_flying = on; }
+bool flying() { return g_flying; }
+bool flightKey(int vk) { return g_flying && flightVk(vk); }
+float amount(Act a) {
+  if (keyDown(a)) return 1.f;
+  const uint32_t bits = g_pads[int(a)].bits;
+  if (bits != 0x10000 && bits != 0x20000) return padDown(a) ? 1.f : 0.f;
+  const float v = bits == 0x10000 ? input::pad().lt : input::pad().rt, dead = 0.08f;
+  return v <= dead ? 0.f : (v - dead) / (1.f - dead);
+}
 bool keyPressed(Act a) { return keyOn(a, true); }
 bool keyDown(Act a) { return keyOn(a, false); }
 bool padDown(Act a) { return padOn(a, false); }
