@@ -39,10 +39,11 @@ DWORD WINAPI ask(void *self) {
 
 bool isNewer(const std::string &tag, const std::string &current) {
   int a[3], b[3];
-  if (!parse(tag, a) || !parse(current, b)) return false;
+  const size_t dash = current.find('-'); // "0.1.4-test1": a test build, older than 0.1.4
+  if (!parse(tag, a) || !parse(current.substr(0, dash), b)) return false;
   for (int i = 0; i < 3; ++i)
     if (a[i] != b[i]) return a[i] > b[i];
-  return false;
+  return dash != std::string::npos;
 }
 
 std::string tagIn(const std::string &json) {

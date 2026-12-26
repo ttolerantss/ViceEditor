@@ -347,7 +347,10 @@ void feedCloth(uint8_t *job) {
   }
 }
 
+std::atomic<void (*)(uint8_t *)> g_tap{nullptr};
+
 uint64_t clothDetour(uint8_t *job) {
+  if (auto tap = g_tap.load(std::memory_order_acquire); tap && job) tap(job);
   if (job && g_used.load(std::memory_order_acquire) > 0 && !g_disabled.load(std::memory_order_relaxed) &&
       !g_clothOff.load(std::memory_order_relaxed))
     feedCloth(job);
@@ -462,6 +465,7 @@ bool install() {
 }
 
 bool active() { return g_installed && !g_disabled; }
+void tapCloth(void (*tap)(uint8_t *job)) { g_tap.store(tap, std::memory_order_release); }
 
 uint64_t stateOf(const Entity &ped) {
   if (!g_installed || !ped.valid()) return 0;

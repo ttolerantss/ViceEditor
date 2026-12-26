@@ -1,5 +1,6 @@
 // ViceEditor - re-staging a project's clips (see replay.h).
 #include "replay.h"
+#include "animals.h"
 #include "nat.h"
 #include "paths.h"
 #include "playervis.h"
@@ -15,6 +16,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -650,7 +652,7 @@ std::vector<bool> slidersOf(const Clip &clip, bool forGood = false) { // forGood
 // Which recorded peds and vehicles get a stand-in. Every spawn costs a slot
 // in the game's entity pools, and a clip can hold hundreds of passers-by (the
 // recorder keeps all it saw), so only those that came closest to the
-// recorded player are staged: StandInPeds / StandInVehicles per clip, and
+// recorded player are staged: StandInPeds / StandInAnimals / StandInVehicles per clip, and
 // StandInTotal for the whole project.
 std::vector<bool> chooseStandIns(const Clip &clip, const std::vector<Entity> &reuse) {
   size_t n = clip.entities.size();
@@ -670,16 +672,19 @@ std::vector<bool> chooseStandIns(const Clip &clip, const std::vector<Entity> &re
       closest[sm.entity] = std::min(closest[sm.entity], d);
     }
   }
-  int maxPeds = paths::iniInt("StandInPeds", 24), maxVeh = paths::iniInt("StandInVehicles", 32);
-  std::vector<size_t> peds, vehs;
+  int maxPeds = paths::iniInt("StandInPeds", 24), maxVeh = paths::iniInt("StandInVehicles", 32),
+      maxBeasts = paths::iniInt("StandInAnimals", 12);
+  std::vector<size_t> peds, vehs, beasts;
   for (size_t i = 0; i < n; ++i) {
     EntityKind k = EntityKind(clip.entities[i].kind);
-    if (k == EntityKind::Ped) peds.push_back(i);
+    if (animals::isAnimal(clip.entities[i])) beasts.push_back(i); // places of their own: birds pushed people out
+    else if (k == EntityKind::Ped) peds.push_back(i);
     else if (k == EntityKind::Vehicle) vehs.push_back(i);
   }
   // No stand-ins spent on people who won't be shown.
   const std::vector<bool> slides = slidersOf(clip, true);
-  peds.erase(std::remove_if(peds.begin(), peds.end(), [&](size_t i) { return slides[i]; }), peds.end());
+  for (std::vector<size_t> *list : {&peds, &beasts})
+    list->erase(std::remove_if(list->begin(), list->end(), [&](size_t i) { return slides[i]; }), list->end());
   // Drivers go with their cars, or those would drive themselves.
   for (size_t f = 0; f < clip.frames.size(); f += 5)
     for (const Sample &sm : clip.frames[f].samples)
@@ -689,6 +694,7 @@ std::vector<bool> chooseStandIns(const Clip &clip, const std::vector<Entity> &re
   auto byDist = [&](size_t a, size_t b) { return closest[a] < closest[b]; };
   std::sort(peds.begin(), peds.end(), byDist);
   std::sort(vehs.begin(), vehs.end(), byDist);
+  std::sort(beasts.begin(), beasts.end(), byDist);
   std::vector<bool> chosen(n, false);
   // Vehicles the recorded player rode in come first.
   for (size_t i : vehs)
@@ -697,15 +703,18 @@ std::vector<bool> chooseStandIns(const Clip &clip, const std::vector<Entity> &re
   for (size_t i = 0; i < n; ++i)
     if (reuse[i].valid() && !chosen[i]) {
       chosen[i] = true;
-      --(EntityKind(clip.entities[i].kind) == EntityKind::Vehicle ? maxVeh : maxPeds);
+      --(EntityKind(clip.entities[i].kind) == EntityKind::Vehicle ? maxVeh : animals::isAnimal(clip.entities[i]) ? maxBeasts : maxPeds);
     }
-  size_t pi = 0, vi = 0;
-  while (g_budget > 0 && ((pi < peds.size() && maxPeds > 0) || (vi < vehs.size() && maxVeh > 0))) {
-    // Alternate so neither kind takes the whole budget.
+  size_t pi = 0, vi = 0, bi = 0;
+  for (int round = 1; g_budget > 0 && ((pi < peds.size() && maxPeds > 0) || (vi < vehs.size() && maxVeh > 0) || (bi < beasts.size() && maxBeasts > 0)); ++round) {
+    // Alternate so no kind takes the whole budget; an animal every third time.
     while (pi < peds.size() && chosen[peds[pi]]) ++pi;
     if (pi < peds.size() && maxPeds > 0) { chosen[peds[pi++]] = true; --maxPeds; --g_budget; }
     while (vi < vehs.size() && chosen[vehs[vi]]) ++vi;
     if (g_budget > 0 && vi < vehs.size() && maxVeh > 0) { chosen[vehs[vi++]] = true; --maxVeh; --g_budget; }
+    if (round % 3) continue;
+    while (bi < beasts.size() && chosen[beasts[bi]]) ++bi;
+    if (g_budget > 0 && bi < beasts.size() && maxBeasts > 0) { chosen[beasts[bi++]] = true; --maxBeasts; --g_budget; }
   }
   return chosen;
 }
@@ -792,15 +801,28 @@ void dressStandIns(const Clip &clip, Stage &st) {
   std::vector<Dress> q;
   int partial = 0, unknown = 0;
   std::vector<std::unique_ptr<PedLook>> live;
+  // An animal's coat is its outfit alone: it never has items. Putting one on an
+  // animal hasn't been tried in the game yet, so it is off (a test setting).
+  const bool coats = paths::iniInt("TestAnimalCoats", 0) == 1;
+  int coated = 0;
+  auto coatOnly = [&](uint32_t id) {
+    return coats && animals::isAnimal(clip.entities[id]) && clip.looks[id].items.empty() && clip.looks[id].outfit;
+  };
   for (const Actor &a : st.actors)
     if (a.spawned && !a.shared && a.kind != EntityKind::Vehicle && a.id < clip.looks.size() &&
         // No items = recorded before its clothes had loaded. The outfit id alone
         // put bare bodies on the street, so such a ped keeps what it spawned in.
-        !clip.looks[a.id].items.empty()) {
+        (!clip.looks[a.id].items.empty() || coatOnly(a.id))) {
       Dress d;
       d.ped = a.handle;
       d.look = &clip.looks[a.id];
       d.model = clip.entities[a.id].model;
+      if (coatOnly(a.id)) {
+        d.groups = pose::meshGroups(a.handle);
+        q.push_back(d);
+        ++coated;
+        continue;
+      }
       if (!clip.header.looksHaveClothes()) {
         // Older clips have only the body: put on, it leaves someone naked. A
         // companion who is here now lends their clothes; others keep their own.
@@ -847,6 +869,12 @@ void dressStandIns(const Clip &clip, Stage &st) {
     if (d.look->items.empty()) { // only the outfit was read: put the model outfit itself on
       if (d.modelReq.valid() && nat::outfitRequestLoaded(d.modelReq) && nat::exists(d.ped))
         d.applied = nat::applyLookToPed(d.ped, d.modelReq);
+      if (coated) {
+        const uint32_t now = nat::exists(d.ped) ? nat::equippedOutfit(d.ped) : 0;
+        const char *what = animals::nameOf(d.model);
+        game::log("test: coat %08X on a %s (%016llX): request %s, %s; it wears %08X now", d.look->outfit, what ? what : "ped",
+                  (unsigned long long)d.model, d.modelReq.valid() ? "made" : "refused", d.applied ? "put on" : "not put on", now);
+      }
       continue;
     }
     d.coll = nat::newOutfitCollection();
@@ -1260,12 +1288,17 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
     }
 
   int nVeh = 0, nPed = 0;
+  std::map<std::string, int> nAnimal;
   for (const ClipEntity &ce : clip.entities) {
     char label[32];
     EntityKind k = EntityKind(ce.kind);
     if (k == EntityKind::Player) snprintf(label, sizeof(label), "Player");
     else if (k == EntityKind::Vehicle) snprintf(label, sizeof(label), "Vehicle %d", ++nVeh);
-    else snprintf(label, sizeof(label), "Ped %d", ++nPed);
+    else if (animals::isAnimal(ce)) {
+      const char *what = animals::nameOf(ce.model);
+      if (!what) what = "Animal";
+      snprintf(label, sizeof(label), "%s %d", what, ++nAnimal[what]);
+    } else snprintf(label, sizeof(label), "Ped %d", ++nPed);
     st.labels.push_back(std::make_unique<std::string>(label));
     st.targets.push_back({ce.id, k, st.labels.back()->c_str()});
   }

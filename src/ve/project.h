@@ -48,7 +48,7 @@ struct Settings {
   float aperture = 0.5f;         // Aperture 0 (wide, shallow) .. 1 (narrow, deep)
   float shutter = 0.0f;          // Shutter speed as motion blur 0..1
   float shake = 0.0f;            // handheld shake 0..1
-  int aspect = 0;                // Aspect Ratio: 0 16:9, 1 1.85, 2 2:1, 3 2.35, 4 4:3, 5 1:1, 6 4:5, 7 9:16
+  int aspect = 0;                // Aspect Ratio: an id of framing::kFrames; 0 = Full Screen, no bars
   bool grid = false;             // Grid (editor only)
   // Effects
   int filter = 0;                // 0 None, 1..N filters (effects.h)

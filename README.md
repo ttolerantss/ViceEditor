@@ -42,6 +42,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 **Record**
 - Press **F5**, or hold **RB + D-pad Right**, to start and stop. A prompt in the bottom right shows that you're recording.
 - Clips keep people's full body movement, clothes, weapons and shots, and vehicles with their parts, paint, lights, wheels, doors and damage. The game's sound is saved beside each clip.
+- Animals have places of their own, so a flock of birds doesn't push people out of a clip.
 - Your car's radio is silent while a clip records, so each clip in a project can have its own: the station you had on, another one, or none. Set Radio in Recordings to Recorded in the main menu to hear it, and keep it in the clip's sound for good.
 
 **Edit**
@@ -56,6 +57,8 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - A Focus Guide that shows what is in and out of focus while you set up a shot.
 - Photo Studio's own lights, placed in the world, on the camera or on a person or car. Set `EditorLights=0` in `ViceEditor.ini` if they cause trouble.
 - Undo and redo, mouse, keyboard and controller.
+- Works on any screen shape. Aspect Ratio starts at Full Screen; pick another to see its bars while you frame a shot.
+- Menus can be [translated](#translations).
 
 **Export**
 - MP4 (H.264 or H.265), MOV (ProRes 422 HQ), WebM (VP9), GIF or a PNG sequence, at 24, 30 or 60 fps, saved wherever you like.
@@ -67,7 +70,8 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - In the editor, a crossfade holds the last picture of the clip that ends. Exports blend both clips moving.
 - Only the people and vehicles nearest to you are recorded and played back. Traffic farther off can appear late or be missing.
 - Clips recorded before clothes were saved play back with people in other outfits.
-- Explosions, facial animation, and dust and dirt from the wheels aren't in yet.
+- Explosions are saved with new clips but don't play back yet. Facial animation, and dust and dirt from the wheels, aren't in yet.
+- Animals may play back in another coat than the one recorded.
 - Lighting, a radio for each clip, cloth movement, breaking windows, doors, burnout smoke and tire marks are the newest parts, and still being tested in the game.
 
 ## Requirements
@@ -158,6 +162,16 @@ KeySave=None            ; off
 - Delete a line, or the whole file, to get the defaults back.
 - Once per game session, when you first open the editor, it asks GitHub if a newer version is out and says so in the main menu. It downloads nothing. `CheckForUpdates=0` turns this off.
 - After an update, new settings are added and yours are kept. The file as it was is saved as `ViceEditor.ini.bak`.
+
+## Translations
+
+The menus follow Windows' language when there is a file for it in `plugins\ViceEditor\Locales`, and are in English otherwise. None are included yet. To make one:
+
+1. Copy `en-US.ini` in that folder to a file named after your language, such as `de-DE.ini` or `pt-BR.ini`.
+2. Change the text after each `=` and save it as UTF-8. Leave anything in `{braces}` as it is.
+3. Restart the game. `Language=de-DE` in `ViceEditor.ini` picks a file yourself; `auto` follows Windows.
+
+Lines you leave out stay in English. `en-US.ini` is written again by every version, so don't change that one.
 
 ## If something goes wrong
 

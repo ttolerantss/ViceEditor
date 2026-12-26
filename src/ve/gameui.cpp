@@ -1,5 +1,6 @@
 // ViceEditor - hooks into the game's own UI (see gameui.h).
 #include "gameui.h"
+#include "lang.h"
 #include "binds.h"
 #include "game.h"
 #include "input.h"
@@ -140,14 +141,14 @@ static std::string promptWanted(uint32_t &action) {
     std::string before;
     action = binds::padPrompt(binds::Act::Record, before);
     if (!action) return ""; // View and Menu have no picture
-    return before.empty() ? "Hold to Stop Recording" : "Stop Recording: Hold " + before + " +";
+    return before.empty() ? lang::tr("Hold to Stop Recording", "game") : lang::trf("Stop Recording: Hold {key} +", {{"key", before}}, "game");
   }
   // The game only has pictures of controller buttons; VODKA draws the key it has
   // bound to one over it, which would be the wrong key. Mode 2 tries a prompt
   // without a button: the game takes an action it doesn't know as none.
   if (mode != 2) return "";
   action = 0x56454E4Fu;
-  return "Stop Recording [" + recorder::keyName(false) + "]";
+  return lang::trf("Stop Recording [{key}]", {{"key", recorder::keyName(false)}}, "game");
 }
 
 void promptUpdate(bool recording) {
@@ -219,7 +220,7 @@ void recordingBadge(float seconds) {
   const float kw = std::max(measure(key, Font::Condensed, kKey) + 12.f, kKey * 1.4f), ky = bottom - 30.f;
   rect(right - kw - 2.5f, ky - 2.5f, kw + 5.f, kKey * 1.4f + 5.f, col::InkX, 7.f);
   glyph(right - kw, ky, key, kKey);
-  outlined(pad ? "Hold to Stop Recording" : "Stop Recording", right - kw - 10.f, ky - 2.f, Font::Bold, kLabel, col::Text);
+  outlined(lang::tr(pad ? "Hold to Stop Recording" : "Stop Recording", "game"), right - kw - 10.f, ky - 2.f, Font::Bold, kLabel, col::Text);
 }
 
 void notice(const char *title, const char *body) {

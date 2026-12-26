@@ -1,5 +1,6 @@
 // ViceEditor - UI kit (see vui.h).
 #include "vui.h"
+#include "lang.h"
 #include "gamefonts.h"
 #include "input.h"
 #include "paths.h"
@@ -1054,8 +1055,7 @@ float hint(float right, float y, const std::string &label, const std::string &g,
   // Caps label in condensed heavy (BUTTON_PROMPT_TEXT), then the glyph to its right (image 2: "SAVE PHOTO (X)").
   const float px = 20.f;
   uint32_t c = enabled ? col::Text : withAlpha(col::Text, 0.4f);
-  std::string up;
-  for (char ch : label) up.push_back(char(toupper(uint8_t(ch))));
+  const std::string up = lang::upper(label);
   float gw = measure(g, Font::Condensed, 18.f);
   gw = std::max(gw + 12.f, 18.f * 1.4f);
   float tw = measure(up, Font::Heavy, px);

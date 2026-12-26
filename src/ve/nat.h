@@ -89,6 +89,7 @@ inline std::vector<Entity> nearbyPeds(Entity ped, size_t cap = 512) {
   vh::invoke<void>(0x8173B594DC070A03ull, ped, reinterpret_cast<uint64_t>(out), -1);
   return scriptArray(out[0], cap);
 }
+inline bool isAnimal(Entity ped) { return vh::invoke<BOOL>(0x0BAB99D665EFF0E3ull, ped) != 0; } // GET_IS_ANIMAL
 inline std::vector<Entity> nearbyVehicles(Entity ped, size_t cap = 512) {
   alignas(16) uint64_t out[2] = {0, 0};
   vh::invoke<void>(0x05DEF27D30079634ull, ped, reinterpret_cast<uint64_t>(out));

@@ -45,6 +45,9 @@ void setPose(int slot, const PoseFrame &pose);
 void undrive(int slot);
 void clearAll();
 
+// For tests: sees every cloth job (worker threads) before anything is done with it; null: none.
+void tapCloth(void (*tap)(uint8_t *job));
+
 // Diagnostics for the log: pass calls, matched states, faults.
 std::string describe();
 uint64_t seen(int slot); // pass calls that matched this slot's state

@@ -26,7 +26,8 @@ void drop();                           // forget the request
 uint32_t stamp(const std::string &path);
 
 // The middle 16:9 of an RGBA frame at up to 960 x 540, as BGR (rows w * 3 long).
-std::vector<uint8_t> shrink(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t &outW, uint32_t &outH);
+std::vector<uint8_t> shrink(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t &outW, uint32_t &outH,
+                            bool whole = false); // the 16:9 middle, or the whole picture in its own shape
 bool writeJpeg(const std::string &file, const std::vector<uint8_t> &bgr, uint32_t w, uint32_t h);
 
 } // namespace ve::thumbs

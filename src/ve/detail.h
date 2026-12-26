@@ -16,11 +16,12 @@
 #include <cstring>
 #include <map>
 #include <vector>
+#include "animals.h"
 #include "clip.h"
 
 namespace ve::detail {
 
-constexpr size_t kSkeleton = 300; // fewer bones than this: an animal, left alone
+constexpr size_t kSkeleton = 300; // fewer bones than this: not a person, left alone
 constexpr float kLow = 0.45f;     // more than this share of rotations at rest: little detail
 
 inline bool restQ(const PoseBone &b) { return !b.q[0] && !b.q[1] && !b.q[2] && !b.q[3]; }
@@ -80,6 +81,7 @@ inline Tally fill(Clip &c) {
       PoseFrame &p = fr.poses[i];
       if (p.bones.size() < kSkeleton) continue;
       const uint32_t who = fr.samples[i].entity;
+      if (who < c.entities.size() && animals::isAnimal(c.entities[who])) continue; // a chimpanzee has 315 bones
       const PoseLayout *l = c.layoutAt(who, fr.t);
       if (!l) continue; // a clip from before layouts were kept
       size_t total = 0, rest = 0;

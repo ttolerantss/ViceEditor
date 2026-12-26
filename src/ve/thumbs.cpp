@@ -37,15 +37,16 @@ bool enabled() {
   return on;
 }
 
-std::vector<uint8_t> shrink(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t &outW, uint32_t &outH) {
+std::vector<uint8_t> shrink(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t &outW, uint32_t &outH, bool whole) {
   outW = outH = 0;
   if (!rgba || w < 16 || h < 9) return {};
   uint32_t cw = w, ch = h; // the 16:9 middle
-  if (uint64_t(w) * 9 > uint64_t(h) * 16) cw = h * 16 / 9;
+  if (whole) {} // all of it, whatever its shape
+  else if (uint64_t(w) * 9 > uint64_t(h) * 16) cw = h * 16 / 9;
   else ch = w * 9 / 16;
   const uint32_t x0 = (w - cw) / 2, y0 = (h - ch) / 2;
-  outW = std::min(960u, cw);
   outH = std::min(540u, ch);
+  outW = whole ? std::max(1u, uint32_t(uint64_t(cw) * outH / ch)) : std::min(960u, cw);
   std::vector<uint8_t> out(size_t(outW) * outH * 3);
   for (uint32_t y = 0; y < outH; ++y) {
     const uint32_t ya = y0 + uint32_t(uint64_t(y) * ch / outH), yb = std::max(ya + 1, y0 + uint32_t(uint64_t(y + 1) * ch / outH));

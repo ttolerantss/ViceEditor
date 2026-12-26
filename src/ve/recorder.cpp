@@ -1,7 +1,10 @@
 // ViceEditor - recording gameplay into clips (see recorder.h).
 #include "recorder.h"
+#include "lang.h"
+#include "animals.h"
 #include "radio.h"
 #include "binds.h"
+#include "blasts.h"
 #include "capture.h"
 #include "clip.h"
 #include "gameui.h"
@@ -31,7 +34,7 @@ int g_padHoldMs = 600;         // RecordPadHoldMs
 float g_rate = 30.0f;          // RecordRate
 float g_radius = 60.0f;        // RecordRadius (m), people
 float g_carRadius = 150.0f;    // RecordVehicleRadius (m): cars are seen from much further off
-int g_maxPeds = 24, g_maxVehicles = 40;
+int g_maxPeds = 24, g_maxAnimals = 16, g_maxVehicles = 40;
 
 bool g_recording = false;
 ClipWriter g_writer;
@@ -46,6 +49,7 @@ struct Tracked {
   Entity handle;
   uint32_t id;
   EntityKind kind;
+  bool animal = false;          // peds: no clothes, no weapons
   int poseSlot = -1;
   uint64_t poseState = 0;       // the pose state the slot watches
   uint64_t lastPoseFrame = 0;
@@ -77,6 +81,7 @@ bool g_recState = true, g_recWeapons = true, g_recCamera = true, g_recSound = tr
 bool g_noRadio = false; // RadioPerClip=1
 radio::Moment g_radioWas; // what would have been heard
 int g_impacts = 0; // bullets seen to land
+int g_blasts = 0;  // explosions
 int g_hitches = 0; // samples whose time was corrected (see catchUp)
 float g_nextWorld = 0;
 int g_lateLooks = 0; // peds whose clothes were only readable some time after they were first seen
@@ -182,17 +187,20 @@ Tracked *find(const Entity &e) {
   return nullptr;
 }
 
-Tracked *track(const Entity &e, EntityKind kind) {
+Tracked *track(const Entity &e, EntityKind kind, bool animal = false) {
   if (!e.valid() || !nat::exists(e)) return nullptr;
   if (Tracked *t = find(e)) return t;
   Tracked t;
   t.handle = e;
   t.kind = kind;
+  t.animal = animal;
   if (kind != EntityKind::Vehicle) {
     t.poseState = pose::stateOf(e);
     t.poseSlot = t.poseState ? pose::watch(t.poseState) : -1;
   }
   t.id = g_writer.addEntity(kind, nat::model(e), 0);
+  if (kind == EntityKind::Ped)
+    if (ClipEntity *ce = g_writer.entity(t.id)) ce->what = uint8_t(kWhatKnown | (animal ? kWhatAnimal : 0));
   // Paint, livery and parts, as fitted when first seen (nat::modItems reads
   // the array the game hands back; RecordVehicleMods=0 turns it off).
   if (kind == EntityKind::Vehicle && paths::iniInt("RecordVehicleMods", 1) == 1) {
@@ -212,7 +220,7 @@ Tracked *track(const Entity &e, EntityKind kind) {
     look.items = nat::pedLook(e);
     if (!look.items.empty() || look.outfit) g_writer.setLook(t.id, look);
     t.lookItems = look.items.size();
-    if (look.items.empty()) t.lookTries = 20; // clothes not loaded yet: sample() reads them again
+    if (look.items.empty() && !animal) t.lookTries = 20; // clothes not loaded yet: sample() reads them again
     static int s_logged = 0;
     if (s_logged < 4) {
       ++s_logged;
@@ -224,7 +232,23 @@ Tracked *track(const Entity &e, EntityKind kind) {
   return &g_tracked.back();
 }
 
-std::vector<Entity> nearbyPeds(const Entity &player) { return nat::nearbyPeds(player, size_t(g_maxPeds)); }
+// The nearest people and, counted apart, the nearest animals: a flock of birds
+// took the places of the people in the street.
+struct NearbyPed { Entity ped; bool animal; };
+std::vector<NearbyPed> nearbyPeds(const Entity &player) {
+  std::vector<NearbyPed> out;
+  int people = 0, beasts = 0;
+  for (const Entity &p : nat::nearbyPeds(player)) { // nearest first
+    if (people >= g_maxPeds && beasts >= g_maxAnimals) break;
+    if (!nat::exists(p)) continue;
+    const Tracked *t = find(p);
+    const bool animal = t ? t->animal : nat::isAnimal(p) || animals::isAnimal(nat::model(p));
+    if (animal ? beasts >= g_maxAnimals : people >= g_maxPeds) continue;
+    ++(animal ? beasts : people);
+    out.push_back({p, animal});
+  }
+  return out;
+}
 std::vector<Entity> nearbyVehicles(const Entity &player) { return nat::nearbyVehicles(player, size_t(g_maxVehicles)); }
 
 float dist(const Vector3 &a, const Vector3 &b) {
@@ -343,6 +367,28 @@ void pollImpacts() {
   }
 }
 
+// Every tick: a small one is gone after a few frames.
+void pollBlasts() {
+  blasts::Blast list[16];
+  const int n = blasts::poll(list, 16);
+  if (!n) return;
+  auto idOf = [](uint64_t object) {
+    if (object)
+      for (const Tracked &t : g_tracked)
+        if (nat::exists(t.handle) && blasts::objectOf(t.handle) == object) return uint16_t(t.id);
+    return blasts::kNobody;
+  };
+  for (int i = 0; i < n; ++i) {
+    const blasts::Blast &b = list[i];
+    const uint16_t what = idOf(b.what ? b.what : b.on), owner = idOf(b.owner);
+    g_writer.addEvent(blasts::toEvent(b, g_time, what, owner));
+    if (++g_blasts <= 40) // -1: not one of the clip's
+      game::log("recorder: explosion type %u at %.1f, %.1f, %.1f (%.2f s), size %.2f, of %d by %d%s%s%s%s, effect %08X", b.type, b.pos[0],
+                b.pos[1], b.pos[2], g_time, b.scale, what == blasts::kNobody ? -1 : int(what), owner == blasts::kNobody ? -1 : int(owner),
+                b.air ? ", in the air" : "", b.directed ? ", directed" : "", b.depth > 0.f ? ", under water" : "", b.unseen ? ", unseen" : "", b.effect);
+  }
+}
+
 // Between samples too: a shot shows for one frame only, and samples miss some.
 void pollShots() {
   if (!g_recWeapons) return;
@@ -361,8 +407,8 @@ void sample() {
   if (pveh.valid()) track(pveh, EntityKind::Vehicle);
   for (const Entity &v : nearbyVehicles(player))
     if (dist(nat::coords(v), ppos) <= g_carRadius) track(v, EntityKind::Vehicle);
-  for (const Entity &p : nearbyPeds(player))
-    if (dist(nat::coords(p), ppos) <= g_radius) track(p, EntityKind::Ped);
+  for (const NearbyPed &p : nearbyPeds(player))
+    if (dist(nat::coords(p.ped), ppos) <= g_radius) track(p.ped, EntityKind::Ped, p.animal);
   lookFurther(ppos);
 
   catchUp();
@@ -410,7 +456,7 @@ void sample() {
       setSampleLights(s, t.lightBits);
       if (g_recState) recordVehicle(t);
     } else {
-      if (g_recWeapons && !(s.flags & kSampleDead)) recordWeapon(t);
+      if (g_recWeapons && !t.animal && !(s.flags & kSampleDead)) recordWeapon(t);
       if (t.lookTries > 0 && ++t.lookTick >= 10) {
         t.lookTick = 0;
         --t.lookTries;
@@ -427,7 +473,7 @@ void sample() {
       // Read once at first sight, someone still being dressed was recorded half
       // naked: look again after about 1, 3 and 7 s, and keep the fullest.
       ++t.lookAge;
-      if (!readLook && t.lookItems && (t.lookAge == 30 || t.lookAge == 90 || t.lookAge == 210)) {
+      if (!readLook && t.lookItems && !t.animal && (t.lookAge == 30 || t.lookAge == 90 || t.lookAge == 210)) {
         readLook = true;
         PedLook look;
         look.outfit = nat::equippedOutfit(t.handle);
@@ -555,6 +601,7 @@ void init() {
   g_radius = paths::iniFloat("RecordRadius", 60.0f);
   g_carRadius = paths::iniFloat("RecordVehicleRadius", 150.0f);
   g_maxPeds = paths::iniInt("RecordPeds", 24);
+  g_maxAnimals = paths::iniInt("RecordAnimals", 16);
   g_maxVehicles = paths::iniInt("RecordVehicles", 40);
   g_recState = paths::iniInt("RecordVehicleState", 1) == 1;
   g_recWeapons = paths::iniInt("RecordWeapons", 1) == 1;
@@ -590,10 +637,11 @@ float elapsed() { return g_time; }
 std::string lastSaved() { return g_lastSaved; }
 
 std::string keyName(bool pad) {
-  return pad && binds::hasPad(binds::Act::Record) ? binds::padLabel(binds::Act::Record) : binds::keyLabel(binds::Act::Record);
+  return lang::tr(pad && binds::hasPad(binds::Act::Record) ? binds::padLabel(binds::Act::Record) : binds::keyLabel(binds::Act::Record), "key");
 }
 std::string keyName() {
-  return keyName(false) + (binds::hasPad(binds::Act::Record) ? " / hold " + keyName(true) : "");
+  if (!binds::hasPad(binds::Act::Record)) return keyName(false);
+  return lang::trf("{key} / hold {buttons}", {{"key", keyName(false)}, {"buttons", keyName(true)}}, "key");
 }
 
 void start() {
@@ -616,7 +664,7 @@ void start() {
   h.origin[0] = p.x; h.origin[1] = p.y; h.origin[2] = p.z;
   snprintf(h.character, sizeof(h.character), "%016llX", (unsigned long long)nat::model(player));
   if (!g_writer.open(g_path, h)) {
-    gameui::notice("Vice Editor", "Couldn't create the clip file");
+    gameui::notice("Vice Editor", lang::tr("Couldn't create the clip file", "game").c_str());
     return;
   }
   if (thumbs::enabled()) capture::install(); // now, not half a second in: the first time takes a moment
@@ -630,6 +678,7 @@ void start() {
   g_noRadio = paths::iniInt("RadioPerClip", 1) == 1; // the main menu changes it
   g_radioWas = radio::Moment();
   if (g_noRadio) quietRadio();
+  blasts::start();
   if (g_recSound) sound::startRecording();
   game::log("recording to %s", g_path.c_str());
 }
@@ -641,11 +690,12 @@ void stop() {
   g_radioCar = Entity{};
   gameui::promptUpdate(false);
   uint32_t frames = g_writer.frames();
-  int peds = 0, posed = 0;
+  int peds = 0, posed = 0, beasts = 0;
   bool playerPosed = false;
   for (const Tracked &t : g_tracked)
     if (t.kind != EntityKind::Vehicle) {
       ++peds;
+      beasts += t.animal;
       posed += t.everPosed;
       if (t.kind == EntityKind::Player) playerPosed = t.everPosed;
     }
@@ -663,7 +713,7 @@ void stop() {
     sound::dropRecording();
     DeleteFileA(g_path.c_str());
     if (g_pictured) DeleteFileA(thumbs::fileFor(g_path).c_str());
-    gameui::notice("Vice Editor", ok ? "Clip too short, not saved" : "The clip couldn't be written");
+    gameui::notice("Vice Editor", lang::tr(ok ? "Clip too short, not saved" : "The clip couldn't be written", "game").c_str());
     return;
   }
   g_lastSaved = g_path;
@@ -671,14 +721,16 @@ void stop() {
   if (g_radioWas.station && !radio::write(g_path, g_radioWas)) game::log("recorder: the clip's radio couldn't be noted");
   if (g_hitches) game::log("recorder: %d samples came after a skipped game frame; their time was put right", g_hitches);
   g_hitches = 0;
-  char msg[64];
-  snprintf(msg, sizeof(msg), "Clip saved, %.1f seconds", g_time);
-  gameui::notice("Vice Editor", msg);
-  game::log("recorder: clothes read late for %d peds, fuller the second time for %d, never for %d (animals have none)", g_lateLooks,
+  char took[16];
+  snprintf(took, sizeof(took), "%.1f", g_time);
+  gameui::notice("Vice Editor", lang::trf("Clip saved, {seconds} seconds", {{"seconds", took}}, "game").c_str());
+  game::log("recorder: clothes read late for %d peds, fuller the second time for %d, never for %d", g_lateLooks,
             g_fuller, bare);
+  game::log("recorder: %d people, %d animals", peds - beasts, beasts);
   game::log("recorder: %d cars noticed from farther off", g_further);
   game::log("recorder: %d bullets seen to land", g_impacts);
-  g_lateLooks = g_fuller = g_further = g_impacts = 0;
+  game::log("recorder: %d explosions", g_blasts);
+  g_lateLooks = g_fuller = g_further = g_impacts = g_blasts = 0;
   game::log("clip saved: %s, %u frames, %.2f s", g_path.c_str(), frames, g_time);
 }
 
@@ -706,6 +758,7 @@ void tick() {
     pollShots();
   }
   pollImpacts();
+  pollBlasts();
   if (!g_pictured && g_time >= 0.5f) {
     g_pictured = true;
     thumbs::ask(g_path);

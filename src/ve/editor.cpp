@@ -10,9 +10,11 @@
 #include "capture.h"
 #include "effects.h"
 #include "exporter.h"
+#include "framing.h"
 #include "held.h"
 #include "hudhide.h"
 #include "input.h"
+#include "lang.h"
 #include "lens.h"
 #include "nat.h"
 #include "paths.h"
@@ -31,6 +33,7 @@
 #include "music.h"
 #include "vui.h"
 #include "world.h"
+#include "wrap.h"
 
 #include <map>
 #include <algorithm>
@@ -46,6 +49,8 @@ namespace ve::editor {
 namespace {
 
 using namespace vui;
+using lang::tr;
+using lang::trf;
 
 // ---- Input -------------------------------------------------------------------
 enum Pad : unsigned short {
@@ -99,9 +104,10 @@ bool back() {
          hit("Exit ViceEditor") || hit("No");
 }
 bool padConnected() { return input::padInUse(); }
-std::string g(const char *key, const char *pad) { return padConnected() ? pad : key; }
+std::string g(const char *key, const char *pad) { return tr(padConnected() ? pad : key, "key"); }
 using binds::Act;
-std::string g(Act a) { return padConnected() ? binds::padLabel(a) : binds::keyLabel(a); }
+std::string keyOf(Act a) { return tr(binds::keyLabel(a), "key"); }
+std::string g(Act a) { return padConnected() ? tr(binds::padLabel(a), "key") : keyOf(a); }
 std::string g(Act a, Act b) { return g(a) + " " + g(b); }
 std::string moveKeys() { // "WASD"
   std::string k[] = {binds::keyLabel(Act::Forward), binds::keyLabel(Act::Left), binds::keyLabel(Act::Back), binds::keyLabel(Act::Right)}, s;
@@ -113,7 +119,7 @@ std::string moveKeys() { // "WASD"
 
 std::string turnKeys() {
   const std::string l = binds::keyLabel(Act::TurnLeft), r = binds::keyLabel(Act::TurnRight), u = binds::keyLabel(Act::TurnUp), d = binds::keyLabel(Act::TurnDown);
-  return l == "Left" && r == "Right" && u == "Up" && d == "Down" ? "Arrows" : l + " " + r + " " + u + " " + d;
+  return l == "Left" && r == "Right" && u == "Up" && d == "Down" ? tr("Arrows", "key") : tr(l, "key") + " " + tr(r, "key") + " " + tr(u, "key") + " " + tr(d, "key");
 }
 
 // ---- State -------------------------------------------------------------------
@@ -171,7 +177,7 @@ struct Saved {
 } g_saved;
 
 void say(const std::string &m, float seconds = 3.f) {
-  g_message = m;
+  g_message = tr(m, "say");
   g_messageUntil = game::now() + seconds;
 }
 
@@ -227,34 +233,21 @@ float fadeIn(float since, float dur = 0.2f) { return fminf(1.f, (vui::time() - s
 // Words into at most maxLines lines of width w; the last line ends in an ellipsis if it runs over.
 std::vector<std::string> wrapLines(const std::string &s, float px, float w, size_t maxLines) {
   std::vector<std::string> out;
-  std::string line, word;
-  size_t i = 0;
-  auto flush = [&] {
-    if (!line.empty()) out.push_back(line);
-    line.clear();
-  };
-  while (i <= s.size()) {
-    char c = i < s.size() ? s[i] : ' ';
-    ++i;
-    if (c != ' ') { word += c; continue; }
-    if (word.empty()) continue;
-    std::string tryLine = line.empty() ? word : line + " " + word;
+  std::string line;
+  for (const wrap::Word &w0 : wrap::words(s)) {
+    const std::string tryLine = line.empty() ? w0.text : line + (w0.space || w0.newline ? " " : "") + w0.text;
     if (line.empty() || measure(tryLine, Font::Regular, px) <= w) {
       line = tryLine;
-    } else {
-      flush();
-      if (out.size() == maxLines) { // no room: put the rest on the last line, cut
-        out.back() = fit(out.back() + " " + word + " " + (i <= s.size() ? s.substr(i - 1) : ""), Font::Regular, px, w);
-        return out;
-      }
-      line = word;
+      continue;
     }
-    word.clear();
+    out.push_back(line);
+    if (out.size() == maxLines) { // no room: put the rest on the last line, cut
+      out.back() = fit(tryLine + s.substr(w0.end), Font::Regular, px, w);
+      return out;
+    }
+    line = w0.text;
   }
-  flush();
-  if (out.size() > maxLines) {
-    out.resize(maxLines);
-  }
+  if (!line.empty()) out.push_back(line);
   for (auto &l : out) l = fit(l, Font::Regular, px, w);
   return out;
 }
@@ -263,22 +256,23 @@ float glyphWidth(const std::string &label, float px) {
   return std::max(measure(label, Font::Condensed, px) + 12.f, px * 1.4f);
 }
 
+// Known by their English label, shown in the language on screen.
 void hintsBar(const std::vector<std::pair<std::string, std::string>> &hints, bool overScene = false) {
   // Right to left, like the game's prompt row (image 2).
-  float x = W() - 64.f, y = H() - 64.f;
-  if (overScene) { // white on a bright road can't be read: ink behind it
-    float w = -28.f;
-    for (const auto &h : hints) {
-      std::string up;
-      for (char c : h.first) up.push_back(char(toupper(uint8_t(c))));
-      w += glyphWidth(h.second, 18.f) + 10.f + measure(up, Font::Heavy, 20.f) + 28.f;
-    }
-    rect(x - w - 16.f, y - 7.f, w + 32.f, 40.f, withAlpha(col::Ink, 0.8f), 4.f);
+  float x = W() - 64.f, y = H() - 64.f, gap = 28.f;
+  float all = -gap;
+  for (const auto &h : hints) all += glyphWidth(h.second, 18.f) + 10.f + measure(lang::upper(tr(h.first, "prompt")), Font::Heavy, 20.f) + gap;
+  if (hints.size() > 1 && all > W() - 128.f) { // longer words than English: closer together
+    const float tight = fmaxf(12.f, gap - (all - (W() - 128.f)) / float(hints.size() - 1));
+    all -= (gap - tight) * float(hints.size() - 1);
+    gap = tight;
   }
+  if (overScene) // white on a bright road can't be read: ink behind it
+    rect(x - all - 16.f, y - 7.f, all + 32.f, 40.f, withAlpha(col::Ink, 0.8f), 4.f);
   for (const auto &h : hints) {
-    float w = hint(x, y, h.first, h.second);
+    float w = hint(x, y, tr(h.first, "prompt"), h.second);
     if (g_ptr.pressed && over(x - w - 8.f, y - 10.f, w + 16.f, 46.f)) g_hitNext = h.first;
-    x -= w + 28.f;
+    x -= w + gap;
   }
 }
 
@@ -296,7 +290,7 @@ void wordmark(float x, float baseline) {
 
 void header(const char *title, const char *sub) {
   wordmark(96.f, 95.f);
-  text(title, 96.f, 100.f, Font::Heavy, 64.f, col::Text);
+  text(tr(title, "title"), 96.f, 100.f, Font::Heavy, 64.f, col::Text);
   if (sub && *sub) text(sub, 96.f, 176.f, Font::Regular, 24.f, col::TextMed);
   themeDivider(96.f, 220.f, W() - 192.f);
 }
@@ -386,27 +380,22 @@ void infoPanel(float x, float y, float w, float h, const char *title, const std:
   themeDivider(x + 32.f, y + 76.f, w - 64.f);
   // Word-wrap the body.
   float lineY = y + 96.f, maxW = w - 64.f;
-  std::string lineS, word;
+  std::string lineS;
   auto flush = [&] {
     text(lineS, x + 32.f, lineY, Font::Regular, 24.f, col::TextHigh);
     lineY += 34.f;
     lineS.clear();
   };
-  for (size_t i = 0; i <= body.size(); ++i) {
-    char c = i < body.size() ? body[i] : ' ';
-    if (c == ' ' || c == '\n') {
-      std::string trial = lineS.empty() ? word : lineS + " " + word;
-      if (measure(trial, Font::Regular, 24.f) > maxW && !lineS.empty()) {
-        flush();
-        lineS = word;
-      } else {
-        lineS = trial;
-      }
-      word.clear();
-      if (c == '\n') flush();
+  bool any = false;
+  for (const wrap::Word &word : wrap::words(body)) {
+    const std::string trial = lineS.empty() ? word.text : lineS + (word.space ? " " : "") + word.text;
+    if (any && (word.newline || (!lineS.empty() && measure(trial, Font::Regular, 24.f) > maxW))) {
+      flush();
+      lineS = word.text;
     } else {
-      word.push_back(c);
+      lineS = trial;
     }
+    any = true;
   }
   if (!lineS.empty()) flush();
 }
@@ -486,33 +475,32 @@ void screenMain() {
       "clip can then have it back, get another station, or none.\n\nRecorded: you hear the radio while recording, and it "
       "stays in the clip's sound for good.",
       "Leave ViceEditor and go back to the game."};
-  std::vector<std::string> v(std::begin(items), std::end(items));
+  std::vector<std::string> v;
+  for (const char *item : items) v.push_back(tr(item, "menu"));
   float bx = 96.f, by = 240.f, bw = 544.f;
   static bool s_radio = paths::iniInt("RadioPerClip", 1) == 1;
-  const std::vector<std::string> values = {"", "", "", s_radio ? "Per Clip" : "Recorded", ""};
+  const std::vector<std::string> values = {"", "", "", tr(s_radio ? "Per Clip" : "Recorded", "value"), ""};
   int pick = list(v, &values, bx, by, bw, 8);
   float px = bx + bw + 48.f;
-  std::string body = desc[g_focus];
+  std::string body = tr(desc[g_focus], "about");
   if (g_focus == 2 || g_focus == 0) {
-    char b[160];
-    snprintf(b, sizeof(b), "\n\n%zu clips recorded. Record with %s.", g_clipList.size(), recorder::keyName().c_str());
-    body += b;
+    body += "\n\n" + trf("{count} clips recorded. Record with {key}.", {{"count", std::to_string(g_clipList.size())}, {"key", recorder::keyName()}});
   }
-  infoPanel(px, by, W() - px - 96.f, 520.f, items[g_focus], body);
+  infoPanel(px, by, W() - px - 96.f, 520.f, v[size_t(g_focus)].c_str(), body);
   messageLine(px, by + 540.f);
   static const std::string s_vise = logfile::viseRelease();
   if (updates::isNewer(VICEEDITOR_NEEDS_VISE, s_vise)) {
-    text("Your VISE is out of date (" + s_vise + ")", bx, H() - 288.f, Font::Bold, 24.f, col::Accent);
-    text("ViceEditor needs VISE " VICEEDITOR_NEEDS_VISE " or later. Some things may not work until you update it.", bx, H() - 254.f, Font::Regular, 20.f, col::TextMed);
+    text(trf("Your VISE is out of date ({version})", {{"version", s_vise}}), bx, H() - 288.f, Font::Bold, 24.f, col::Accent);
+    text(trf("ViceEditor needs VISE {version} or later. Some things may not work until you update it.", {{"version", VICEEDITOR_NEEDS_VISE}}), bx, H() - 254.f, Font::Regular, 20.f, col::TextMed);
   }
   else if (!pose::active()) { // refused by VISE, or another game build: people would slide about without moving
-    text("Character animation is off", bx, H() - 288.f, Font::Bold, 24.f, col::Accent);
-    text("Clips will record and play without body movement. ViceEditor.log says why.", bx, H() - 254.f, Font::Regular, 20.f, col::TextMed);
+    text(tr("Character animation is off", "text"), bx, H() - 288.f, Font::Bold, 24.f, col::Accent);
+    text(tr("Clips will record and play without body movement. ViceEditor.log says why.", "text"), bx, H() - 254.f, Font::Regular, 20.f, col::TextMed);
   }
   const std::string newer = updates::newer();
   if (!newer.empty()) {
-    text("Update available: " + newer, bx, H() - 204.f, Font::Bold, 24.f, col::Accent);
-    text("You have " VICEEDITOR_VERSION ". Get it from ViceEditor's Releases page on GitHub.", bx, H() - 170.f, Font::Regular, 20.f, col::TextMed);
+    text(trf("Update available: {version}", {{"version", newer}}), bx, H() - 204.f, Font::Bold, 24.f, col::Accent);
+    text(trf("You have {version}. Get it from ViceEditor's Releases page on GitHub.", {{"version", VICEEDITOR_VERSION}}), bx, H() - 170.f, Font::Regular, 20.f, col::TextMed);
   }
   std::vector<std::pair<std::string, std::string>> hints = {{"Select", g("Enter", "A")}, {"Exit ViceEditor", g("Esc", "B")}};
   if (music::any()) {
@@ -557,14 +545,14 @@ void typeInto(std::string &s, size_t max) {
 
 void screenNewName() {
   backdrop();
-  header("Create New Project", "Name your project.");
+  header("Create New Project", tr("Name your project.", "text").c_str());
   typeInto(g_nameBuf, 40);
   float x = 96.f, y = 240.f, w = 720.f;
   plate(x, y, w, 96.f);
   bool caret = fmodf(vui::time(), 1.f) < 0.55f;
   text(g_nameBuf + (caret ? "|" : " "), x + 32.f, y + 28.f, Font::Bold, 32.f, col::Text);
   divider(x + 32.f, y + 76.f, w - 64.f);
-  text("Type a name. Controller: the suggested name is used.", x, y + 120.f, Font::Regular, 22.f, col::TextMed);
+  text(tr("Type a name. Controller: the suggested name is used.", "text"), x, y + 120.f, Font::Regular, 22.f, col::TextMed);
   hintsBar({{"Continue", g("Enter", "A")}, {"Back", g("Esc", "B")}});
   if (accept()) {
     std::string clean = paths::safeFileName(g_nameBuf);
@@ -599,12 +587,13 @@ bool pickClips(const char *action, const char *order, std::vector<ProjectClip> &
     times = std::min(std::max(times + step, 0), kMost);
     for (int k : g_picked) count += k;
     const Clip &c = g_clipList[size_t(g_focus)];
-    char b[256];
-    snprintf(b, sizeof(b), "Recorded %s\nLength %s, used %d time%s\n%d clip%s selected. %s", fmtDate(c.header.createdUnix).c_str(),
-             fmtTime(c.duration()).c_str(), times, times == 1 ? "" : "s", count, count == 1 ? "" : "s", order);
+    const std::string b = trf("Recorded {date}", {{"date", fmtDate(c.header.createdUnix)}}) + "\n" +
+                          trf(times == 1 ? "Length {length}, used {count} time" : "Length {length}, used {count} times",
+                              {{"length", fmtTime(c.duration())}, {"count", std::to_string(times)}}) + "\n" +
+                          trf(count == 1 ? "{count} clip selected." : "{count} clips selected.", {{"count", std::to_string(count)}}) + " " + tr(order, "text");
     preview(at, c.path, c.name.c_str(), b);
   } else {
-    text("No clips yet. Record one in the game first.", at.bx, at.by, Font::Regular, 26.f, col::TextMed);
+    text(tr("No clips yet. Record one in the game first.", "text"), at.bx, at.by, Font::Regular, 26.f, col::TextMed);
   }
   messageLine(at.bx, H() - 140.f);
   hintsBar({{action, g(Act::CreateProject)}, {"More", g("Right", "D-pad Right")}, {"Fewer", g("Left", "D-pad Left")},
@@ -649,7 +638,7 @@ void screenLoad() {
   const Columns at = columns();
   const float bx = at.bx, by = at.by;
   if (names.empty()) {
-    text("No saved projects.", bx, by, Font::Regular, 26.f, col::TextMed);
+    text(tr("No saved projects.", "text"), bx, by, Font::Regular, 26.f, col::TextMed);
     hintsBar({{"Back", g("Esc", "B")}});
     if (back()) go(Screen::Main);
     return;
@@ -657,7 +646,8 @@ void screenLoad() {
   int pick = list(names, &dates, bx, by, at.bw, 10, nullptr, true, &pics);
   {
     const Project &p = g_projectList[size_t(g_focus)], &in = contents(p);
-    std::string body = "Edited " + fmtDate(p.modified) + "\n" + std::to_string(in.clips.size()) + (in.clips.size() == 1 ? " clip" : " clips");
+    std::string body = trf("Edited {date}", {{"date", fmtDate(p.modified)}}) + "\n" +
+                       trf(in.clips.size() == 1 ? "{count} clip" : "{count} clips", {{"count", std::to_string(in.clips.size())}});
     std::string clipNames;
     for (const ProjectClip &c : in.clips) clipNames += (clipNames.empty() ? "" : ", ") + c.name;
     if (!clipNames.empty()) body += "\n" + fit(clipNames, Font::Regular, 24.f, at.pw - 68.f);
@@ -671,7 +661,7 @@ void screenLoad() {
     openProject(p);
   } else if (binds::pressed(Act::Delete) || hit("Delete")) {
     std::string path = g_projectList[size_t(g_focus)].path, name = g_projectList[size_t(g_focus)].name;
-    confirm("Delete the project \"" + name + "\"? It goes to the Recycle Bin.", [path] {
+    confirm(trf("Delete the project \"{name}\"? It goes to the Recycle Bin.", {{"name", name}}), [path] {
       deleteProject(path);
       g_projectList = listProjects();
     });
@@ -692,9 +682,7 @@ void screenClips() {
   const Columns at = columns();
   const float bx = at.bx, by = at.by, bw = at.bw;
   if (names.empty()) {
-    char b[160];
-    snprintf(b, sizeof(b), "No clips yet. In the game, press %s to start and stop recording.", recorder::keyName().c_str());
-    text(b, bx, by, Font::Regular, 26.f, col::TextMed);
+    text(trf("No clips yet. In the game, press {key} to start and stop recording.", {{"key", recorder::keyName()}}), bx, by, Font::Regular, 26.f, col::TextMed);
     hintsBar({{"Back", g("Esc", "B")}});
     if (back()) go(Screen::Main);
     return;
@@ -719,16 +707,18 @@ void screenClips() {
   }
   list(names, &info, bx, by, bw, 10, nullptr, true, &pics);
   const Clip &c = g_clipList[size_t(g_focus)];
-  char b[256];
-  snprintf(b, sizeof(b), "Recorded %s\nLength %s\n%u entities recorded, %u samples at %.0f per second.",
-           fmtDate(c.header.createdUnix).c_str(), fmtTime(c.duration()).c_str(), c.header.entityCount,
-           c.header.frameCount, c.header.sampleRate);
+  char rate[16];
+  snprintf(rate, sizeof(rate), "%.0f", c.header.sampleRate);
+  const std::string b = trf("Recorded {date}", {{"date", fmtDate(c.header.createdUnix)}}) + "\n" +
+                        trf("Length {length}", {{"length", fmtTime(c.duration())}}) + "\n" +
+                        trf("{entities} entities recorded, {samples} samples at {rate} per second.",
+                            {{"entities", std::to_string(c.header.entityCount)}, {"samples", std::to_string(c.header.frameCount)}, {"rate", rate}});
   preview(at, c.path, c.name.c_str(), b);
   messageLine(bx, H() - 140.f);
   hintsBar({{"Delete", g(Act::Delete)}, {"Rename", g(Act::Rename)}, {"Back", g("Esc", "B")}});
   if (binds::pressed(Act::Delete) || hit("Delete")) {
     std::string path = c.path, name = c.name;
-    confirm("Delete the clip \"" + name + "\"? It goes to the Recycle Bin.", [path] {
+    confirm(trf("Delete the clip \"{name}\"? It goes to the Recycle Bin.", {{"name", name}}), [path] {
       deleteClip(path);
       refreshClips();
     });
@@ -752,9 +742,10 @@ void screenConfirm() {
   rect(0, 0, W(), y, withAlpha(0x000000FFu, 0.5f * a));
   rect(0, y, W(), H() - y, col::Ink);
   rect(0, y, W(), 1.5f, withAlpha(col::Text, 0.20f));
-  text("Are you sure?", x, y + 40.f, Font::Condensed, 56.f, withAlpha(col::Text, a));
+  text(tr("Are you sure?", "text"), x, y + 40.f, Font::Condensed, 56.f, withAlpha(col::Text, a));
   themeDivider(x, y + 122.f, 645.f);
-  text(fit(g_confirmText, Font::Regular, 26.f, w), x, y + 142.f, Font::Regular, 26.f, withAlpha(col::TextHigh, a));
+  const std::vector<std::string> lines = wrapLines(g_confirmText, 26.f, w, 2);
+  for (size_t i = 0; i < lines.size(); ++i) text(lines[i], x, y + 142.f + 32.f * float(i), Font::Regular, 26.f, withAlpha(col::TextHigh, a));
   hintsBar({{"Yes", g("Enter", "A")}, {"No", g("Esc", "B")}});
   if (accept()) {
     auto f = g_confirmYes;
@@ -811,10 +802,10 @@ void progressLoading(float k) {
   input::keepAlive(); // Esc still can't reach the pause menu
   vui::beginFrame();
   backdrop();
-  header("Loading", "Placing the scene...");
+  header("Loading", tr("Placing the scene...", "text").c_str());
   k = k < 0 ? 0 : (k > 1 ? 1 : k);
   const float x = 96.f, w = W() - 192.f, y = H() - 96.f;
-  std::string label = g_loadingName.empty() ? std::string("Loading Clip") : "Loading " + g_loadingName;
+  std::string label = g_loadingName.empty() ? tr("Loading Clip", "text") : trf("Loading {name}", {{"name", g_loadingName}});
   text(fit(label, Font::Condensed, 26.f, w - 120.f), x, y - 44.f, Font::Condensed, 26.f, col::Text);
   text(std::to_string(int(k * 100.f + 0.5f)) + "%", x + w, y - 44.f, Font::Mono, 24.f, col::TextMed, Right);
   rect(x, y, w, 4.f, withAlpha(col::Text, 0.3f));
@@ -1041,7 +1032,7 @@ void setEditCamera(bool on) {
     g_editStep = g_undo.size();
     g_playing = false;
     say(padConnected() ? "Editing the camera. B when done."
-                       : "Editing the camera. " + binds::keyLabel(Act::EditCamera) + " or Esc when done.", 4.f);
+                       : trf("Editing the camera. {key} or Esc when done.", {{"key", keyOf(Act::EditCamera)}}), 4.f);
   } else {
     Step now = stepNow();
     const camtrack::Pose &a = g_undo.empty() ? now.view : g_undo.back().view, &b = now.view;
@@ -1151,7 +1142,7 @@ void copyKeys(bool all) {
   else g_board.keys.push_back(pc->keys[size_t(here)]);
   const float first = g_board.keys.front().t;
   for (Keyframe &k : g_board.keys) k.t -= first;
-  say(all && pc->keys.size() > 1 ? std::to_string(pc->keys.size()) + " keyframes copied." : "Keyframe copied.", 1.5f);
+  say(all && pc->keys.size() > 1 ? trf("{count} keyframes copied.", {{"count", std::to_string(pc->keys.size())}}) : "Keyframe copied.", 1.5f);
 }
 void pasteKeys() {
   ProjectClip *pc = session::pclip();
@@ -1176,9 +1167,9 @@ void pasteKeys() {
   session::setGameCamera(false);
   placeCamera();
   g_rollOf = nullptr;
-  std::string m = in == 1 ? "Keyframe pasted." : std::to_string(in) + " keyframes pasted.";
-  if (late) m += " " + std::to_string(late) + " didn't fit before the clip's end.";
-  if (retargeted) m += " They follow the player here.";
+  std::string m = in == 1 ? tr("Keyframe pasted.", "say") : trf("{count} keyframes pasted.", {{"count", std::to_string(in)}});
+  if (late) m += " " + trf("{count} didn't fit before the clip's end.", {{"count", std::to_string(late)}});
+  if (retargeted) m += " " + tr("They follow the player here.", "say");
   say(m, late || retargeted ? 4.f : 1.5f);
 }
 
@@ -1233,7 +1224,7 @@ void screenAddClips() {
   std::vector<ProjectClip> add;
   if (pickClips("Add to Project", "They go in after the current clip.", add)) {
     g_screen = Screen::Project;
-    if (insertClips(add)) say(add.size() == 1 ? "Clip added." : std::to_string(add.size()) + " clips added.");
+    if (insertClips(add)) say(add.size() == 1 ? "Clip added." : trf("{count} clips added.", {{"count", std::to_string(add.size())}}));
   } else if (back()) {
     g_screen = Screen::Project;
   }
@@ -1251,11 +1242,14 @@ Settings &settingsHere() { // the keyframe's at the playhead, else the clip's ow
   return lookHere();
 }
 
-const char *targetName(int id) {
-  if (id < 0) return "Player";
-  for (const auto &t : replay::targets())
-    if (int(t.id) == id) return t.label;
-  return "Player";
+std::string targetName(int id) { // "Vehicle 3": the word is translated, the number kept
+  std::string name = "Player";
+  if (id >= 0)
+    for (const auto &t : replay::targets())
+      if (int(t.id) == id) { name = t.label; break; }
+  const size_t gap = name.rfind(' ');
+  if (gap == std::string::npos || !isdigit(uint8_t(name[gap + 1]))) return tr(name, "target");
+  return tr(name.substr(0, gap), "target") + name.substr(gap);
 }
 int cycleTarget(int id, int dir) {
   const auto &ts = replay::targets();
@@ -1316,7 +1310,7 @@ void keyframeHere() {
 void deleteKeyHere() {
   ProjectClip *pc = session::pclip();
   int i = pc ? keyAt(*pc, g_t, 0.04f) : -1;
-  if (i < 0) { say("No keyframe here. " + g(Act::ClipStart) + " / " + g(Act::ClipEnd) + ", or a click on one, goes to it."); return; }
+  if (i < 0) { say(trf("No keyframe here. {back} / {on}, or a click on one, goes to it.", {{"back", g(Act::ClipStart)}, {"on", g(Act::ClipEnd)}})); return; }
   saveUndo("");
   pc->keys.erase(pc->keys.begin() + i);
   say("Keyframe deleted.", 1.5f);
@@ -1356,8 +1350,8 @@ std::string lightWhere(int i) {
       const camtrack::Pose c = viewNow();
       const float dx = m.pos.x - c.pos.x, dy = m.pos.y - c.pos.y, dz = m.pos.z - c.pos.z;
       float sx = 0, sy = 0;
-      return " It is " + num(sqrtf(dx * dx + dy * dy + dz * dz), "%.1f m") + " from the camera" +
-             (game::worldToScreen(m.pos, &sx, &sy) ? "." : ", out of view.");
+      return " " + trf(game::worldToScreen(m.pos, &sx, &sy) ? "It is {distance} from the camera." : "It is {distance} from the camera, out of view.",
+                       {{"distance", num(sqrtf(dx * dx + dy * dy + dz * dz), "%.1f m")}});
     }
   return "";
 }
@@ -1371,7 +1365,7 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = "Edit Camera";
-      r.desc = "On: move the camera, with the controls shown along the bottom. Off: the mouse is a pointer. (" + binds::keyLabel(Act::EditCamera) + ")";
+      r.desc = trf("On: move the camera, with the controls shown along the bottom. Off: the mouse is a pointer. ({key})", {{"key", keyOf(Act::EditCamera)}});
       r.value = [] { return std::string(g_editCam ? "On" : "Off"); };
       r.toggle = [] { return g_editCam; };
       r.adjust = [](int) { setEditCamera(!g_editCam); };
@@ -1396,8 +1390,8 @@ std::vector<Row> rowsFor(int tab) {
                           0.02f, [&s] { return num(lens::fNumber(s.aperture), "f/%.1f"); }));
     if (s.dof) { // the game's own sums, as in its Focus Guide
       const lens::Range in = lens::sharp(lens::focalLength(s.fov), lens::fNumber(s.aperture), s.focusDistance);
-      rows.back().desc = "Lower values blur more. Sharp now from " + num(in.near_, "%.1f m") +
-                         (in.far_ < 0.f ? std::string(" on.") : " to " + num(in.far_, "%.1f m."));
+      rows.back().desc = trf(in.far_ < 0.f ? "Lower values blur more. Sharp now from {near} on." : "Lower values blur more. Sharp now from {near} to {far}.",
+                             {{"near", num(in.near_, "%.1f m")}, {"far", num(in.far_, "%.1f m")}});
     }
     rows.push_back(toggleRow("Focus Guide", "Show what is in and out of focus. Needs Depth of Field; never in an export.", &g_focusGuide));
     rows.back().noUndo = true;
@@ -1414,9 +1408,8 @@ std::vector<Row> rowsFor(int tab) {
       Row r;
       r.label = "Aspect Ratio";
       r.desc = "The frame shown in the preview. Bars are a guide; export keeps the full frame.";
-      static const char *ar[] = {"16:9", "1.85:1", "2:1", "2.35:1", "4:3", "1:1", "4:5", "9:16"};
-      r.value = [&s] { return std::string(ar[(s.aspect % 8 + 8) % 8]); };
-      r.adjust = [&s](int d) { s.aspect = (s.aspect + d + 8) % 8; };
+      r.value = [&s] { return std::string(framing::frameOf(s.aspect).name); };
+      r.adjust = [&s](int d) { s.aspect = framing::step(s.aspect, d); };
       rows.push_back(r);
     }
     rows.push_back(toggleRow("Grid", "Show a rule-of-thirds grid.", &s.grid));
@@ -1462,12 +1455,13 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = keyHere() ? "Update Keyframe" : "Add Keyframe";
-      r.desc = "Keep this view at the playhead (" + g(Act::AddKeyframe) + "). The camera moves from one keyframe to the next.";
+      r.desc = trf("Keep this view at the playhead ({key}). The camera moves from one keyframe to the next.", {{"key", g(Act::AddKeyframe)}});
       r.activate = keyframeHere;
       r.noUndo = true; // saves its own
       rows.push_back(r);
       r.label = "Delete Keyframe";
-      r.desc = "Remove the keyframe at the playhead (" + g(Act::DeleteKeyframe) + "). " + binds::keyLabel(Act::PrevKeyframe) + " / " + binds::keyLabel(Act::NextKeyframe) + " go to the previous and next one.";
+      r.desc = trf("Remove the keyframe at the playhead ({key}). {previous} / {next} go to the previous and next one.",
+                   {{"key", g(Act::DeleteKeyframe)}, {"previous", keyOf(Act::PrevKeyframe)}, {"next", keyOf(Act::NextKeyframe)}});
       r.value = [pc] {
         int i = pc ? keyAt(*pc, g_t, 0.04f) : -1;
         int all = pc ? int(pc->keys.size()) : 0;
@@ -1482,7 +1476,7 @@ std::vector<Row> rowsFor(int tab) {
       Row r;
       r.noUndo = true; // each saves its own
       r.label = "Copy Keyframe";
-      r.desc = "Copy the keyframe at the playhead, camera and look (" + binds::keyLabel(Act::Copy) + ").";
+      r.desc = trf("Copy the keyframe at the playhead, camera and look ({key}).", {{"key", keyOf(Act::Copy)}});
       r.activate = [] { copyKeys(false); };
       rows.push_back(r);
       r.label = "Copy All Keyframes";
@@ -1490,7 +1484,7 @@ std::vector<Row> rowsFor(int tab) {
       r.activate = [] { copyKeys(true); };
       rows.push_back(r);
       r.label = "Paste Keyframes";
-      r.desc = "Put them in from the playhead on (" + binds::keyLabel(Act::Paste) + "). Free ones keep their place in the world.";
+      r.desc = trf("Put them in from the playhead on ({key}). Free ones keep their place in the world.", {{"key", keyOf(Act::Paste)}});
       r.value = [] { return g_board.kind == Board::Keys ? std::to_string(g_board.keys.size()) : std::string("None Copied"); };
       r.activate = pasteKeys;
       rows.push_back(r);
@@ -1603,7 +1597,7 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = "Light";
-      r.desc = "Which light to edit." + lightWhere(g_light);
+      r.desc = tr("Which light to edit.", "desc") + lightWhere(g_light);
       r.value = [pc] { return std::to_string(g_light + 1) + " / " + std::to_string(pc->lights.size()); };
       r.adjust = [pc](int d) { g_light = (g_light + d + int(pc->lights.size())) % int(pc->lights.size()); };
       rows.push_back(r);
@@ -1614,7 +1608,7 @@ std::vector<Row> rowsFor(int tab) {
       r.desc = "The game's light presets: each has its own shape, spread and colour.";
       r.value = [&l] {
         const camtrack::PresetInfo *pi = camtrack::presetInfo(l.preset);
-        return pi ? std::string(pi->name) : "Preset " + std::to_string(l.preset + 1);
+        return pi ? std::string(pi->name) : trf("Preset {number}", {{"number", std::to_string(l.preset + 1)}});
       };
       r.count = [&l, presets] { return std::make_pair(l.preset + 1, presets); };
       r.adjust = [&l, presets](int d) {
@@ -1868,7 +1862,7 @@ std::vector<Row> rowsFor(int tab) {
     {
       Row r;
       r.label = "Split Here";
-      r.desc = "Cut the clip in two at the playhead (" + binds::keyLabel(Act::Split) + "). The camera and speed carry on through the cut.";
+      r.desc = trf("Cut the clip in two at the playhead ({key}). The camera and speed carry on through the cut.", {{"key", keyOf(Act::Split)}});
       r.activate = splitHere;
       r.noUndo = true;
       rows.push_back(r);
@@ -1956,7 +1950,7 @@ std::vector<Row> rowsFor(int tab) {
       r.label = "Radio";
       r.desc = "A station from the game, for this clip only. It adds to the clip's sound: a radio heard while recording stays in it.";
       r.value = [pc, recorded] {
-        if (pc->radio < 0) return recorded ? "As Recorded: " + radio::nameOf(recorded) : std::string("None Recorded");
+        if (pc->radio < 0) return recorded ? trf("As Recorded: {station}", {{"station", radio::nameOf(recorded)}}) : std::string("None Recorded");
         return pc->radio ? radio::nameOf(uint32_t(pc->radio)) : std::string("Off");
       };
       r.adjust = [pc](int d) {
@@ -2040,7 +2034,7 @@ std::vector<Row> rowsFor(int tab) {
       r.activate = [] {
         if (g_project.clips.size() <= 1) { say("A project needs at least one clip."); return; }
         int i = session::index();
-        confirm("Remove this clip from the project?", [i] {
+        confirm(tr("Remove this clip from the project?", "ask"), [i] {
           saveUndo("");
           g_project.clips.erase(g_project.clips.begin() + i);
           stageClip(std::min(i, int(g_project.clips.size()) - 1));
@@ -2143,11 +2137,10 @@ const char *kTitles[] = {"Camera", "Effects", "Lighting", "Clip", "Export"};
 
 void drawGuides(const Settings &s) {
   // Aspect bars and grid, as Photo Studio shows them.
-  static const float ratio[] = {16.f / 9.f, 1.85f, 2.f, 2.35f, 4.f / 3.f, 1.f, 0.8f, 9.f / 16.f};
-  float r = ratio[(s.aspect % 8 + 8) % 8], screen = W() / H();
-  float fx = 0, fy = 0, fw = W(), fh = H();
-  if (r > screen + 0.01f) { fh = W() / r; fy = (H() - fh) * 0.5f; rect(0, 0, W(), fy, 0x000000FF); rect(0, fy + fh, W(), fy, 0x000000FF); }
-  else if (r < screen - 0.01f) { fw = H() * r; fx = (W() - fw) * 0.5f; rect(0, 0, fx, H(), 0x000000FF); rect(fx + fw, 0, fx, H(), 0x000000FF); }
+  const framing::Box box = framing::inside(s.aspect, W(), H());
+  const float fx = box.x, fy = box.y, fw = box.w, fh = box.h;
+  if (fy > 0.f) { rect(0, 0, W(), fy, 0x000000FF); rect(0, fy + fh, W(), fy, 0x000000FF); }
+  if (fx > 0.f) { rect(0, 0, fx, H(), 0x000000FF); rect(fx + fw, 0, fx, H(), 0x000000FF); }
   if (s.grid)
     for (int i = 1; i < 3; ++i) {
       line(fx + fw * float(i) / 3.f, fy, fx + fw * float(i) / 3.f, fy + fh, withAlpha(col::Text, 0.35f), 1.f);
@@ -2219,7 +2212,7 @@ void drawProjectStrip(float x, float y, float w) {
   if (total <= 0.0) return;
   const float h = kStripH, gap = 4.f;
   panel(x - 16.f, y - 34.f, w + 32.f, h + 46.f, 0.9f);
-  text("Project", x, y - 28.f, Font::Condensed, 20.f, col::TextMed);
+  text(tr("Project", "text"), x, y - 28.f, Font::Condensed, 20.f, col::TextMed);
   const double at = list[size_t(now)].at + warpOf(now).filmAt(g_t);
   text(fmtTime(float(at)) + " / " + fmtTime(float(total)), x + w, y - 28.f, Font::Mono, 20.f, col::TextMed, Right);
   auto px = [&](double film) { return x + w * float(film / total); };
@@ -2285,9 +2278,10 @@ float lineY() { return H() - 150.f; }
 float lineW() { return W() - 128.f; }
 // Rows the panel shows: as many as fit, with a two-line description under them,
 // above the timeline and, with more than one clip, the project strip over it.
+size_t descLines() { return lang::english() ? 2 : 3; } // most languages need more room
 int visibleRows() {
   const float top = lineY() - (g_project.clips.size() > 1 ? 130.f : 44.f); // as drawTimeline draws them
-  return std::min(14, std::max(4, int((top - 12.f - kPy - 120.f - 86.f - kRowMore) / kRowH)));
+  return std::min(14, std::max(4, int((top - 12.f - kPy - 120.f - 34.f - 26.f * float(descLines()) - kRowMore) / kRowH)));
 }
 int g_rowScroll = 0;
 // The second line opens for the keys and the controller only: under the mouse,
@@ -2308,7 +2302,7 @@ int rowAt(const std::vector<Row> &rows, float y) {
 }
 // A one-line row's value; a selected stepper says where in the list it is too.
 std::string valueOf(const Row &r, bool focused) {
-  std::string v = r.value();
+  std::string v = tr(r.value(), "value");
   if (focused && r.count) v += "   " + std::to_string(r.count().first) + " / " + std::to_string(r.count().second);
   return v;
 }
@@ -2416,9 +2410,9 @@ void drawTimeline() {
   text(fit(pc->name, Font::Condensed, 22.f, w * 0.33f), x, y - 34.f, Font::Condensed, 22.f, col::Text);
   text(fmtTime(g_t) + " / " + fmtTime(dur), x + w, y - 34.f, Font::Mono, 22.f, col::Text, Right);
   if (pc->in > 0.f || pc->out > 0.f)
-    text("Kept " + fmtTime(session::start()) + " - " + fmtTime(session::end()), x + w * 0.5f + 120.f, y - 33.f,
+    text(trf("Kept {start} - {end}", {{"start", fmtTime(session::start())}, {"end", fmtTime(session::end())}}), x + w * 0.5f + 120.f, y - 33.f,
          Font::Condensed, 20.f, col::TextMed, Right);
-  if (g_view.zoomed(dur)) text("Zoom " + num(dur / k.span, "%.1fx"), x + w * 0.5f + 160.f, y - 33.f, Font::Condensed, 20.f, col::TextMed);
+  if (g_view.zoomed(dur)) text(trf("Zoom {times}", {{"times", num(dur / k.span, "%.1fx")}}), x + w * 0.5f + 160.f, y - 33.f, Font::Condensed, 20.f, col::TextMed);
 
   pushClip(x - 14.f, y - 18.f, w + 28.f, h + 38.f); // zoomed in, much of it lies outside
   // The ruler, under the track.
@@ -2494,6 +2488,7 @@ struct Dissolve {
   uint32_t stamp = 0, into = 0; // the clip it lies over
   int frames = 0;
   double at = 0;
+  float shape = 16.f / 9.f; // of the picture: the whole screen
 } g_dissolve;
 
 void dropDissolve() {
@@ -2520,7 +2515,8 @@ bool pictureHeld() {
     }
     uint32_t w = 0, h = 0;
     std::vector<uint8_t> little;
-    if (capture::ok()) little = thumbs::shrink(capture::pixels().data(), capture::width(), capture::height(), w, h);
+    if (capture::ok()) little = thumbs::shrink(capture::pixels().data(), capture::width(), capture::height(), w, h, true);
+    if (h) d.shape = float(capture::width()) / float(capture::height());
     static uint32_t s_count = 0;
     ++s_count;
     d.file = paths::sub("Temp") + "\\crossfade" + (s_count & 1 ? "1" : "2") + ".jpg"; // the last one may still be being read
@@ -2549,7 +2545,7 @@ void drawFades() {
     else d.state = Dissolve::None;
   }
   if (o > 0.f) {
-    const float w = H() * 16.f / 9.f;
+    const float w = H() * d.shape;
     image(d.file, d.stamp, (W() - w) * 0.5f, 0.f, w, H(), o);
   }
   if (g_editCam) return; // the shot in full while it is framed
@@ -2563,7 +2559,7 @@ void progressPanel(int done, int total, const char *status) {
   backdrop(0.0f);
   float w = 640.f, x = (W() - w) * 0.5f, y = H() - 220.f;
   panel(x, y, w, 128.f);
-  text(status, x + 32.f, y + 24.f, Font::Condensed, 28.f, col::Text);
+  text(fit(tr(status, "status"), Font::Condensed, 28.f, w - 220.f), x + 32.f, y + 24.f, Font::Condensed, 28.f, col::Text);
   char b[48];
   static float s_from = 0.f;
   if (done <= 0) s_from = vui::time();
@@ -2571,11 +2567,11 @@ void progressPanel(int done, int total, const char *status) {
     snprintf(b, sizeof(b), "%d / %d", done, total);
     text(b, x + w - 32.f, y + 26.f, Font::Mono, 24.f, col::TextMed, Right);
   }
-  std::string left = "Esc / B cancels";
+  std::string left = tr("Esc / B cancels", "text");
   if (done >= 5 && done < total) {
     int s = int((vui::time() - s_from) / float(done) * float(total - done) + 0.5f);
-    snprintf(b, sizeof(b), "About %d:%02d left.  ", s / 60, s % 60);
-    left = b + left;
+    snprintf(b, sizeof(b), "%d:%02d", s / 60, s % 60);
+    left = trf("About {time} left.", {{"time", b}}) + "  " + left;
   }
   text(left, x + 32.f, y + 94.f, Font::Regular, 18.f, col::TextMed);
   rect(x + 32.f, y + 84.f, w - 64.f, 3.f, withAlpha(col::Text, 0.3f));
@@ -2592,7 +2588,7 @@ bool fetchRadio(const ProjectClip &pc, float seconds, std::string &why) {
   if (!station || seconds <= 0.f) return false;
   const radio::Moment was = noteOf(pc.path);
   const float from = pc.radio < 0 ? fminf(was.from, seconds) : 0.f;
-  const std::string file = radio::soundFor(pc.path, pc.radio), name = radio::nameOf(station), status = "Getting the Radio: " + name;
+  const std::string file = radio::soundFor(pc.path, pc.radio), name = radio::nameOf(station), status = trf("Getting the Radio: {station}", {{"station", name}});
   sound::stop();
   music::stop();
   session::setInput(false);
@@ -2664,7 +2660,7 @@ bool fetchRadio(const ProjectClip &pc, float seconds, std::string &why) {
     radio::release(who);
   }
   sound::forget(file);
-  if (!saved && !cancelled) why = played ? "The game played " + name + ", but no sound came through." : "The game wouldn't play " + name + " here.";
+  if (!saved && !cancelled) why = trf(played ? "The game played {station}, but no sound came through." : "The game wouldn't play {station} here.", {{"station", name}});
   return saved;
 }
 
@@ -2705,7 +2701,9 @@ void doExport() {
   }
   logfile::doing("exporting");
   bool ok = exporter::run(g_project, g_export, path, progressPanel, &err);
-  say(ok ? "Export finished: " + path + (noRadio.empty() ? "" : "\nWithout radio. " + noRadio) : err, 6.f);
+  static const std::string kGrab = "Frame grab failed: ";
+  if (err.compare(0, kGrab.size(), kGrab) == 0) err = trf("Frame grab failed: {reason}", {{"reason", tr(err.substr(kGrab.size()), "error")}});
+  say(ok ? trf("Export finished: {file}", {{"file", path}}) + (noRadio.empty() ? "" : "\n" + tr("Without radio.", "say") + " " + noRadio) : tr(err, "error"), 6.f);
   // Back to the same moment and the same view.
   if (stageClip(std::max(0, g_export.clip))) {
     g_t = clampf(at, session::first(), session::clip()->duration());
@@ -2729,7 +2727,7 @@ void drawPanel(const std::vector<Row> &rows) {
   int shown = std::min(n, visible);
   // The focused row's description sits inside the panel, under the rows (up to two lines).
   const float descPx = 20.f, descLine = 26.f;
-  std::vector<std::string> desc = n ? wrapLines(rows[size_t(g_row)].desc, descPx, pw - 48.f, 2) : std::vector<std::string>{};
+  std::vector<std::string> desc = n ? wrapLines(tr(rows[size_t(g_row)].desc, "desc"), descPx, pw - 48.f, descLines()) : std::vector<std::string>{};
   float rowsBottom = 120.f + float(shown) * rowH + rowMore(rows, g_row);
   float ph = rowsBottom + (desc.empty() ? 16.f : 20.f + float(desc.size()) * descLine + 14.f);
   panel(px, py, pw, ph);
@@ -2739,14 +2737,17 @@ void drawPanel(const std::vector<Row> &rows) {
   tx += (tabKeys ? glyph(tx, py + 18.f, g(Act::PrevTab), 16.f) : glyphWidth(g(Act::PrevTab), 16.f)) + 14.f;
   float rbW = glyphWidth(g(Act::NextTab), 16.f), rbX = px + pw - 20.f - rbW;
   static const bool s_lightsTab = paths::iniInt("EditorLights", 1) == 1;
-  static const char *kTabsNoLights[] = {"CAMERA", "EFFECTS", "CLIP", "EXPORT"};
-  if (s_lightsTab) tabStrip(tx, py + 18.f, kTabs, 5, g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
-  else tabStrip(tx, py + 18.f, kTabsNoLights, 4, g_tab > 2 ? g_tab - 1 : g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
+  std::vector<std::string> tabs;
+  for (int i = 0; i < 5; ++i)
+    if (i != 2 || s_lightsTab) tabs.push_back(tr(kTabs[i], "tab"));
+  std::vector<const char *> tabNames;
+  for (const std::string &t : tabs) tabNames.push_back(t.c_str());
+  tabStrip(tx, py + 18.f, tabNames.data(), int(tabNames.size()), g_tab > 2 && !s_lightsTab ? g_tab - 1 : g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
   if (tabKeys) glyph(rbX, py + 18.f, g(Act::NextTab), 16.f);
-  text(kTitles[g_tab], px + 24.f, py + 62.f, Font::Condensed, 34.f, col::Text);
+  text(tr(kTitles[g_tab], "title"), px + 24.f, py + 62.f, Font::Condensed, 34.f, col::Text);
   if (Keyframe *k = keyHere()) {
     (void)k;
-    text("KEYFRAME", px + pw - 24.f, py + 74.f, Font::Condensed, 18.f, col::Accent, Right);
+    text(tr("KEYFRAME", "text"), px + pw - 24.f, py + 74.f, Font::Condensed, 18.f, col::Accent, Right);
   }
   themeDivider(px + 24.f, py + 108.f, pw - 48.f);
   float nextY = py + 116.f;
@@ -2759,7 +2760,11 @@ void drawPanel(const std::vector<Row> &rows) {
     // Everything stays inside the row: the label gets at most 60% of it, the
     // value what's left (shortened with an ellipsis), so nothing runs out of the panel.
     float inner = pw - 48.f;
-    std::string label = fit(r.label, Font::Regular, 22.f, (r.slider || r.value) ? inner * 0.6f : inner);
+    float room0 = (r.slider || r.value) ? inner * 0.6f : inner;
+    if (!lang::english() && r.toggle) room0 = inner - 72.f; // only the switch is beside it
+    else if (!lang::english() && r.value && !r.slider && more <= 0.f) // what a short value leaves
+      room0 = fmaxf(room0, inner - 16.f - measure("\xE2\x80\xB9  " + valueOf(r, f) + "  \xE2\x80\xBA", Font::Regular, 20.f));
+    std::string label = fit(tr(r.label, "row"), Font::Regular, 22.f, room0);
     float labelW = measure(label, Font::Regular, 22.f);
     text(label, px + 24.f, ry + 6.f, Font::Regular, 22.f, tc);
     if (more > 0.f) { // the second line: On or Off, or the choice, its place in the list and the arrows
@@ -2775,7 +2780,7 @@ void drawPanel(const std::vector<Row> &rows) {
           x -= measure(p.first, Font::Regular, 20.f) + 9.f;
         }
       }
-      text(fit(r.value(), Font::Regular, 20.f, x - px - 32.f), px + 24.f, y2 + 1.f, Font::Regular, 20.f, tc);
+      text(fit(tr(r.value(), "value"), Font::Regular, 20.f, x - px - 32.f), px + 24.f, y2 + 1.f, Font::Regular, 20.f, tc);
     }
     if (r.toggle) {
       toggle(px + pw - 24.f, ry + (rowH - 4.f - kSwitchH) * 0.5f, r.toggle());
@@ -2786,7 +2791,7 @@ void drawPanel(const std::vector<Row> &rows) {
       slider(px + pw - 24.f - sw, ry + rowH * 0.5f - 2.f, sw, r.slider(), f);
       float room = inner - sw - 12.f - labelW - 16.f;
       if (r.value && room > 20.f)
-        text(fit(r.value(), Font::Regular, 20.f, room), px + pw - 36.f - sw, ry + 7.f, Font::Regular, 20.f,
+        text(fit(tr(r.value(), "value"), Font::Regular, 20.f, room), px + pw - 36.f - sw, ry + 7.f, Font::Regular, 20.f,
              f ? tc : col::TextMed, Right);
     } else if (r.value) {
       std::string v = valueOf(r, f);
@@ -3296,15 +3301,15 @@ void screenProject() {
   drawTimeline();
   std::vector<std::pair<std::string, std::string>> hints;
   if (g_editCam) {
-    hints = {{"Done", padConnected() ? "B" : binds::keyLabel(Act::EditCamera)}, {keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)}};
-    if (!padConnected()) hints.insert(hints.end(), {{"Speed", "Wheel"}, {"Zoom", g(Act::ZoomOut, Act::ZoomIn)}}); // with a controller, their rows
+    hints = {{"Done", padConnected() ? "B" : keyOf(Act::EditCamera)}, {keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)}};
+    if (!padConnected()) hints.insert(hints.end(), {{"Speed", tr("Wheel", "key")}, {"Zoom", g(Act::ZoomOut, Act::ZoomIn)}}); // with a controller, their rows
     hints.insert(hints.end(), {{"Roll", g(Act::RollLeft, Act::RollRight)},
-                               {"Look", padConnected() ? std::string("R") : "Mouse / " + turnKeys()},
+                               {"Look", padConnected() ? std::string("R") : tr("Mouse", "key") + " / " + turnKeys()},
                                {"Down / Up", g(Act::Down, Act::Up)},
                                {"Move", padConnected() ? "L" : moveKeys()}});
   } else {
     hints = {{"Back", g("Esc", "B")}, {"Hide UI", g(Act::HideUI)}};
-    if (!g_undo.empty()) hints.push_back({"Undo", binds::hasPad(Act::Undo) ? g(Act::Undo) : binds::keyLabel(Act::Undo)});
+    if (!g_undo.empty()) hints.push_back({"Undo", binds::hasPad(Act::Undo) ? g(Act::Undo) : keyOf(Act::Undo)});
     if (keyHere()) hints.push_back({"Delete Key", g(Act::DeleteKeyframe)});
     hints.push_back({keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)});
     hints.push_back({g_playing ? "Pause" : "Play", g(Act::Play)});
@@ -3319,7 +3324,7 @@ void screenProject() {
   } else if (back()) {
     g_playing = false;
     sound::stop();
-    confirm("Exit \"" + g_project.name + "\" and go back to the main menu? Your changes will be saved.", [] {
+    confirm(trf("Exit \"{name}\" and go back to the main menu? Your changes will be saved.", {{"name", g_project.name}}), [] {
       keepView();
       g_project.save();
       takeProjectPicture();

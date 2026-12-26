@@ -59,11 +59,14 @@ struct ClipHeader {
 struct ClipEntity {
   uint32_t id = 0;               // index used by samples
   uint8_t kind = 0;              // EntityKind
-  uint8_t pad[3] = {};
+  uint8_t what = 0;              // peds: kWhatKnown, kWhatAnimal (clips before 0.1.4: 0, see animals.h)
+  uint8_t pad[2] = {};
   uint64_t model = 0;            // 64-bit model hash (GET_ENTITY_MODEL)
   uint32_t firstFrame = 0, lastFrame = 0;
   uint32_t poseBones = 0;        // bones in this ped's pose block (0 = none)
 };
+
+constexpr uint8_t kWhatKnown = 1, kWhatAnimal = 2; // ClipEntity::what
 
 enum SampleFlags : uint16_t {
   kSampleVisible = 1,
@@ -121,6 +124,8 @@ enum EventKind : uint8_t {
   kEvWheels = 5,  // the player's car: v0..v5 each wheel's spin (rad/s); flags & 1 = doing a burnout
   kEvSprings = 7, // with kEvWheels: v0..v5 how far each wheel is pushed up (two u16, 1 = 2 m: see wheels.h)
   kEvImpact = 6,  // entity: who fired; v0..v2 where the bullet landed
+  kEvExplosion = 8, // entity: what blew up; v0..v2 where, v3 its size, v4 bits: type | layout << 8 | who did it << 16,
+                  // v5 bits: effect, v6 depth under water or, for a directed one, its direction (see blasts.h)
 };
 struct ClipEvent {
   float t = 0;
