@@ -52,8 +52,9 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - Fly the camera with no distance limit and no collision.
 - Set keyframes with Cut, Linear, Smooth, Ease In, Ease Out or Spline between them.
 - Let the camera look at, follow, chase or ride along with the player, a car or anyone else in the clip.
-- Photo-mode controls for every shot: FOV, roll, focus distance, aperture, shutter speed, exposure, colour, grain, bloom, vignette, lens effects and filters. All of them can be keyframed.
+- Photo-mode controls for every shot: FOV, roll, focus distance, aperture, shutter speed, exposure, color, grain, bloom, vignette, lens effects and filters. All of them can be keyframed.
 - A Focus Guide that shows what is in and out of focus while you set up a shot.
+- Photo Studio's own lights, placed in the world, on the camera or on a person or car. Set `EditorLights=0` in `ViceEditor.ini` if they cause trouble.
 - Undo and redo, mouse, keyboard and controller.
 
 **Export**
@@ -67,7 +68,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - Only the people and vehicles nearest to you are recorded and played back. Traffic farther off can appear late or be missing.
 - Clips recorded before clothes were saved play back with people in other outfits.
 - Explosions, facial animation, and dust and dirt from the wheels aren't in yet.
-- Cloth movement, breaking windows, doors, burnout smoke and tyre marks are the newest parts, and still being tested in the game.
+- Lighting, a radio for each clip, cloth movement, breaking windows, doors, burnout smoke and tire marks are the newest parts, and still being tested in the game.
 
 ## Requirements
 
