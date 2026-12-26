@@ -26,4 +26,19 @@ int read(const Entity &vehicle, float spin[kMaxWheels]); // rad/s; how many whee
 float radius(const Entity &vehicle); // metres, the first wheel's; 0 = none we can reach
 bool setEach(const Entity &vehicle, const float angle[kMaxWheels], const float spin[kMaxWheels]);
 
+// How far each wheel is pushed up into its arch: wheel + 0x80 (metres, 0 = hanging,
+// at most the travel at +0x1180 -> +0x30) and + 0x84 (what is left of it under
+// load). Stand-ins don't touch the road, so theirs would hang down into it.
+struct Springs { float up[kMaxWheels][2] = {}; };
+bool readSprings(const Entity &vehicle, Springs &out);
+bool setSprings(const Entity &vehicle, const Springs *want); // null: only looks (for the log)
+inline uint32_t packSpring(const float up[2]) {
+  auto u = [](float v) { return uint32_t((v > 0.f ? (v < 2.f ? v : 2.f) : 0.f) * 32767.f + 0.5f); };
+  return u(up[0]) | (u(up[1]) << 16);
+}
+inline void unpackSpring(uint32_t bits, float up[2]) {
+  up[0] = float(bits & 0xFFFF) / 32767.f;
+  up[1] = float(bits >> 16) / 32767.f;
+}
+
 } // namespace ve::wheels

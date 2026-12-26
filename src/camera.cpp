@@ -984,12 +984,22 @@ void SetCameraStateFromSequenceLocked(const Entity &entity, float lx, float ly, 
   s_SequenceAttachOffX = lx; s_SequenceAttachOffY = ly; s_SequenceAttachOffZ = lz;
 }
 
+static Entity s_RideOn;
+void RideNextPush(const Entity &e) { s_RideOn = e; }
+
 void SequencePushToEngine(float dt) {
+  const Entity ride = s_RideOn;
+  s_RideOn = Entity{};
   if (s_Cam < 0 || s_Suspended) return;
   // Attached when the playback segment rides one entity: the engine places the
   // camera after physics, so a moving car doesn't lag a frame behind.
   bool useAttach = s_SequenceAttachActive && game::exists(s_SequenceAttachEntity);
-  if (useAttach)
+  const bool riding = !useAttach && ride.valid() && game::exists(ride);
+  if (riding) {
+    const Vector3 l = game::worldToLocal(ride, vec(s_PosX + g_PushOffset[0], s_PosY + g_PushOffset[1], s_PosZ + g_PushOffset[2]));
+    Attach(ride, l.x, l.y, l.z);
+    useAttach = true;
+  } else if (useAttach)
     Attach(s_SequenceAttachEntity, s_SequenceAttachOffX, s_SequenceAttachOffY, s_SequenceAttachOffZ);
   else
     Detach();

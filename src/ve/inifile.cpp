@@ -36,6 +36,7 @@ const Item kSettings[] = {
     {"ShotsHitPeople", "1", "People can be hit by those shots (1 on, 0 off)"},
     {"FillBones", "1", "Fill in clothes and faces of people the game animated in little detail (1 on, 0 off)"},
     {"DetailScale", "2", "How much farther people and cars keep their detail while paused and in exports (1 = as in the game, up to 4)"},
+    {"RideWithTarget", "1", "While a clip plays, let the game carry a mounted or following camera along with its target (1 on, 0 off)"},
     {"StagingSeconds", "60", "Longest time spent placing passers-by and traffic for each clip when a project opens"},
     {"TyreSmoke", "1", "Smoke from wheels that spin faster than the car rolls (1 on, 0 off)"},
     {"TyreMarkWidth", "24", "Tyre marks from sliding wheels: their width in cm (0 = none)"},

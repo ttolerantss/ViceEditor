@@ -18,6 +18,7 @@ void pushCoord(float x, float y, float z);
 void pushRot(float pitchDeg, float rollDeg, float yawDeg);
 void pushFov(float fov);
 void endTick();              // after the script tick: the pushed pose becomes the newest sample
+void setExact(bool on);      // bound to someone who moves: guessing ahead would leave them behind
 void suspend(bool on);       // Render to Images: exact poses only (no carrying between ticks)
 void shutdown();             // DllMain detach
 bool active();               // the game code matched and the thread is driving

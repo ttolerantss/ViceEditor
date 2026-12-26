@@ -315,6 +315,12 @@ void recordWheels(const Entity &car, bool always = true) {
   e.flags = nat::inBurnout(car) ? 1 : 0;
   for (int i = 0; i < wheels::kMaxWheels; ++i) e.v[i] = spin[i];
   g_writer.addEvent(e);
+  wheels::Springs up;
+  if (!wheels::readSprings(car, up)) return;
+  e.kind = kEvSprings;
+  e.flags = 0;
+  for (int i = 0; i < wheels::kMaxWheels; ++i) setEvBits(e, i, wheels::packSpring(up.up[i]));
+  g_writer.addEvent(e);
 }
 
 // Every tick: a bullet lands in the frame it was fired in, or a few later.

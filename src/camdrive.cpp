@@ -48,7 +48,7 @@ std::mutex g_lock;
 Pose g_pending, g_s0, g_s1; // pending = this tick's pushes; s0/s1 = the last two ticks
 int g_samples = 0;
 std::atomic<int> g_handle{-1};
-std::atomic<bool> g_attached{false};
+std::atomic<bool> g_attached{false}, g_exact{false};
 std::atomic<bool> g_run{false}, g_suspended{false};
 std::thread g_thread;
 bool g_checked = false;
@@ -136,7 +136,7 @@ void driveLoop() {
     float k = 0.f;
     const double span = b.t - a.t;
     if (samples >= 2 && span > 0.004 && span < 0.25) k = float((t - b.t) / span);
-    if (k < 0.f) k = 0.f;
+    if (k < 0.f || g_exact.load()) k = 0.f;
     if (k > 1.f) k = 1.f;
 
     alignas(16) float pos[4] = {b.pos[0], b.pos[1], b.pos[2], 0.f};
@@ -205,6 +205,7 @@ void setCamera(int handle) {
 }
 
 void setAttached(bool on) { g_attached = on; }
+void setExact(bool on) { g_exact = on; }
 
 void pushCoord(float x, float y, float z) {
   std::lock_guard<std::mutex> l(g_lock);
@@ -226,6 +227,7 @@ void endTick() {
   std::lock_guard<std::mutex> l(g_lock);
   if (!g_pending.hasPos && !g_pending.hasRot && !g_pending.hasFov) return; // nothing pushed this tick
   Pose p = g_s1;
+  if (g_attached.load()) p.hasPos = false; // the last place we set is old by the time it is let go
   if (g_pending.hasPos) memcpy(p.pos, g_pending.pos, sizeof(p.pos)), p.hasPos = true;
   if (g_pending.hasRot) memcpy(p.rot, g_pending.rot, sizeof(p.rot)), p.hasRot = true;
   if (g_pending.hasFov) p.fov = g_pending.fov, p.hasFov = true;

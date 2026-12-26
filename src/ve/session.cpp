@@ -1,5 +1,6 @@
 // ViceEditor - one clip of a project, staged and shown (see session.h).
 #include "session.h"
+#include "camdrive.h"
 #include "camera.h"
 #include "detail.h"
 #include "effects.h"
@@ -172,6 +173,7 @@ void close() {
   camtrack::clearLights();
   replay::unstage();
   for (float &v : g_PushOffset) v = 0.f;
+  camdrive::setExact(false);
   if (g_camUp) DestroyFreeCamera();
   g_camUp = false;
   if (g_hadControl) nat::playerControl(true);
@@ -280,6 +282,36 @@ void setLiveKey(const Keyframe &view, float t) {
   g_haveLive = g_liveFresh = true;
 }
 
+// Whom the camera moves with at time t: -1 = nobody (it stands or flies free).
+static int boundTo(const ProjectClip &pc, float t, bool keyed) {
+  auto of = [](CamMode m, int target) {
+    const bool rides = m == CamMode::Mounted || m == CamMode::Follow || m == CamMode::Chase;
+    return rides ? std::max(0, target) : -1;
+  };
+  if (!keyed) return of(g_liveMode, g_liveTarget);
+  size_t i = 0;
+  while (i + 1 < pc.keys.size() && pc.keys[i + 1].t <= t) ++i;
+  const int here = of(pc.keys[i].mode, pc.keys[i].target);
+  if (here >= 0 || t <= pc.keys[i].t || i + 1 >= pc.keys.size()) return here;
+  return of(pc.keys[i + 1].mode, pc.keys[i + 1].target);
+}
+
+// Playing, the car drives on between our tick and the picture, and the camera
+// thread went on by a guess of its own: metres apart at speed, and never the
+// same twice. Exports have neither. Hung on the car, the camera goes with it.
+static void ride(int target, bool playing) {
+  static const bool s_on = paths::iniInt("RideWithTarget", 1) == 1;
+  camdrive::setExact(target >= 0);
+  if (target < 0 || !playing || g_hold || !s_on) return;
+  Entity e = replay::actorOf(uint32_t(target));
+  if (!nat::exists(e)) return;
+  if (nat::inAnyVehicle(e)) {
+    const Entity car = PED::GET_VEHICLE_PED_IS_USING(e, FALSE);
+    if (nat::exists(car)) e = car;
+  }
+  RideNextPush(e);
+}
+
 // Handheld movement, from the pose that is about to be pushed.
 static void setShake(float t, float amount, float yaw, float fov) {
   const shake::Offset o = shake::at(t, amount, fov);
@@ -335,9 +367,11 @@ camtrack::Pose show(float t, bool playing, bool freeCam) {
     }
 
   bool keyed = !freeCam && camtrack::evaluate(pc, t, pose);
+  if (!keyed && g_liveMode == CamMode::Free) camdrive::setExact(false);
   if (keyed) {
     setShake(t, pose.s.shake, pose.yaw, pose.s.fov);
     SetCameraStateFromSequence(pose.pos.x, pose.pos.y, pose.pos.z, pose.pitch, pose.yaw, pose.s.roll, pose.s.fov);
+    ride(boundTo(pc, t, true), playing);
     SequencePushToEngine(game::tickWallDt());
   } else {
     // Flying: Simple Camera's free-cam input (mouse/keys/pad), settings from the
@@ -394,6 +428,7 @@ camtrack::Pose show(float t, bool playing, bool freeCam) {
       camtrack::Pose lp;
       if (g_live.mode != CamMode::Free && camtrack::resolveKey(g_live, t, lp)) {
         FreeCam_SetPose(lp.pos.x, lp.pos.y, lp.pos.z, lp.pitch, lp.yaw, lp.s.roll, g_CamFOV);
+        ride(boundTo(pc, t, false), playing);
         if (!g_hold) SequencePushToEngine(0.f); // this tick, or it trails a moving target by a frame
         pose.pos = lp.pos;
         p = lp.pitch;

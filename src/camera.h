@@ -103,6 +103,9 @@ void SetCameraStateFromSequence(float posX, float posY, float posZ, float pitch,
                                 float roll, float fov);
 void SetCameraStateFromSequenceLocked(const Entity &entity, float localX, float localY,
                                       float localZ, float pitch, float yaw, float roll, float fov);
+// ViceEditor: the next push hangs the camera on this entity, at the place it has
+// from it now. The game then moves both together, after its physics. Once.
+void RideNextPush(const Entity &e);
 void SequencePushToEngine(float dt);
 void SequenceDetachCamera();
 int FreeCam_Handle(); // ViceEditor: the script camera, or -1

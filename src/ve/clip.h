@@ -119,6 +119,7 @@ enum EventKind : uint8_t {
                   // v4 bits: windows broken | tyres burst << 8 | doors off << 16 | siren << 24
   kEvWeapon = 4,  // v0 weapon hash (bits); flags & 1 = shooting
   kEvWheels = 5,  // the player's car: v0..v5 each wheel's spin (rad/s); flags & 1 = doing a burnout
+  kEvSprings = 7, // with kEvWheels: v0..v5 how far each wheel is pushed up (two u16, 1 = 2 m: see wheels.h)
   kEvImpact = 6,  // entity: who fired; v0..v2 where the bullet landed
 };
 struct ClipEvent {

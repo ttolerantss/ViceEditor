@@ -53,6 +53,7 @@ struct Actor {
   // Vehicles: each wheel as recorded, where the clip has it (the player's car).
   struct Wheels { float t, angle[wheels::kMaxWheels], spin[wheels::kMaxWheels]; };
   std::vector<Wheels> wheel;
+  std::vector<std::pair<float, wheels::Springs>> springs; // by time, clips from 0.1.4 on
   struct Smoke { int fx = 0; int tries = 0; ULONGLONG next = 0; };
   Smoke smoke[4];            // vehicles: from each wheel that spins faster than it rolls
   float touch[4][3] = {};    // vehicles: where each tyre meets the road, on the car's own axes
@@ -1234,6 +1235,10 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
             w.angle[k] = angle[k];
           }
           a.wheel.push_back(w);
+        } else if (e.kind == kEvSprings && e.entity == a.id) {
+          wheels::Springs up;
+          for (int k = 0; k < wheels::kMaxWheels; ++k) wheels::unpackSpring(evBits(e, k), up.up[k]);
+          a.springs.push_back({e.t, up});
         }
     }
 
@@ -2057,6 +2062,19 @@ void apply(float t, bool playing) {
       float t0 = clip.frames[f].t, t1 = clip.frames[g].t, k = t1 > t0 ? fminf(1.f, fmaxf(0.f, (t - t0) / (t1 - t0))) : 0.f;
       Vector3 fw = forwardOf(b.a->rot);
       if (a.steer.size() == a.travel.size()) nat::steerBias(a.handle, lerp(a.steer[f], a.steer[g], k));
+      if (!a.springs.empty()) {
+        auto it = std::upper_bound(a.springs.begin(), a.springs.end(), t, [](float at, const auto &p) { return at < p.first; });
+        const auto &sb = it == a.springs.end() ? a.springs.back() : *it, &sa = it == a.springs.begin() ? sb : *(it - 1);
+        if (fabsf(sa.first - t) < 0.3f || fabsf(sb.first - t) < 0.3f) {
+          const float sk = sb.first > sa.first ? fminf(1.f, fmaxf(0.f, (t - sa.first) / (sb.first - sa.first))) : 0.f;
+          wheels::Springs up;
+          for (int i = 0; i < wheels::kMaxWheels; ++i)
+            for (int j = 0; j < 2; ++j) up.up[i][j] = lerp(sa.second.up[i][j], sb.second.up[i][j], sk);
+          wheels::setSprings(a.handle, &up);
+        }
+      } else if (wa) {
+        wheels::setSprings(a.handle, nullptr); // an older clip: only for the log
+      }
       const float ahead = v.x * fw.x + v.y * fw.y + v.z * fw.z;
       if (wa) { // each wheel as it was: spinning on the spot, locked under braking
         float angle[wheels::kMaxWheels], spin[wheels::kMaxWheels];
