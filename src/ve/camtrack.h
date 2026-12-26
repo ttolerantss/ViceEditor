@@ -38,7 +38,9 @@ bool resolveKey(const Keyframe &k, float t, Pose &out);
 void drawLights(const ProjectClip &c, float t, const Pose &cam);
 // Remove the game lights (closing the project).
 void clearLights();
-// Number of the game's light presets (0 with GameLights=0 or while they load).
+// Every tick: switches the lights off when the editor closed while they loaded.
+void lightsClosing();
+// Number of the game's light presets (0 with GameLights=0 or while they load, -1 when they can't be used).
 int lightPresets();
 // The game light standing in for clip light i (-1 when there is none yet), so
 // the Lighting rows can show what the preset gave it.

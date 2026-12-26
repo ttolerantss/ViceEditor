@@ -1500,8 +1500,8 @@ std::vector<Row> rowsFor(int tab) {
     if (presets <= 0) {
       Row r;
       r.label = "Lights";
-      r.desc = "The game's light system is loading.";
-      r.value = [] { return std::string("Loading"); };
+      r.desc = presets < 0 ? "Lights can't be used with this version of the game or VISE. The log file says why." : "The game's light system is loading.";
+      r.value = [presets] { return std::string(presets < 0 ? "Not Available" : "Loading"); };
       rows.push_back(r);
       break;
     }
@@ -3179,6 +3179,7 @@ void close() {
 }
 
 void tick() {
+  camtrack::lightsClosing();
   if (!g_open) return;
   thumbs::tick();
   static const bool s_mute = paths::iniInt("MuteGameInEditor", 1) == 1;

@@ -1,9 +1,12 @@
 // ViceEditor - the camera and lights of a clip at a given time (see camtrack.h).
 #include "camtrack.h"
 #include "basis.h"
+#include "lightpass.h"
 #include "nat.h"
 #include "paths.h"
 #include "replay.h"
+
+#include <windows.h>
 
 #include <algorithm>
 #include <cmath>
@@ -283,20 +286,40 @@ Vector3 dirFrom(float pitchDeg, float yawDeg) {
 namespace {
 Entity g_litPed{};
 bool g_pedLit = false;
+// Brought up one step at a time, half a second apart, each in the log: a crash
+// then shows which step it followed.
+constexpr unsigned long long kStepMs = 500;
+int g_lightStep = 0; // 1 asked for, 2 ready, 3 the player is lit, 4 in use
+unsigned long long g_stepAt = 0;
+void lightStep(int step) {
+  g_lightStep = step;
+  g_stepAt = GetTickCount64();
+}
 bool lightsUsable() {
   if (!g_lightsOn) {
+    if (!lightpass::ready()) return false;
+    lightpass::ours(true);
+    game::log("lights: activating the game light system");
     nat::activateLights();
     g_lightsOn = true;
-    game::log("lights: activating the game light system");
+    lightStep(1);
   }
   if (!nat::lightsReady()) return false;
-  if (!g_pedLit) {
+  const bool waited = GetTickCount64() - g_stepAt >= kStepMs;
+  if (g_lightStep == 1) {
+    game::log("lights: ready, %d presets", nat::lightPresetCount());
+    lightStep(2);
+  } else if (g_lightStep == 2 && waited) {
+    game::log("lights: lighting the player");
     g_litPed = game::playerPed();
     nat::enableLightsForPed(g_litPed);
     g_pedLit = true;
-    game::log("lights: ready, %d presets", nat::lightPresetCount());
+    lightStep(3);
+  } else if (g_lightStep == 3 && waited) {
+    game::log("lights: in use");
+    lightStep(4);
   }
-  return nat::lightPresetCount() > 0;
+  return g_lightStep == 4 && nat::lightPresetCount() > 0;
 }
 int clampPreset(int p, int n) { return p < 0 ? 0 : (p >= n ? n - 1 : p); }
 int g_editing = -2; // light index the Lighting tab has selected, -1 tab closed, -2 not sent yet
@@ -334,7 +357,20 @@ void editingLight(int i) {
 
 int lightPresets() {
   if (!gameLights()) return 0;
+  if (!g_lightsOn && !lightpass::ready()) return -1;
   return lightsUsable() ? nat::lightPresetCount() : 0;
+}
+
+namespace {
+bool g_lightsClosing = false;
+}
+
+void lightsClosing() {
+  if (!g_lightsClosing || g_lightsOn || !nat::lightsReady()) return;
+  g_lightsClosing = false;
+  nat::deactivateLights();
+  lightpass::ours(false);
+  game::log("lights: switched off");
 }
 
 void clearLights() {
@@ -349,8 +385,16 @@ void clearLights() {
     if (nat::exists(g_litPed)) nat::disableLightsForPed(g_litPed);
     g_pedLit = false;
   }
-  if (g_lightsOn && nat::lightsReady()) nat::deactivateLights();
+  // Closed while they load: they stay the editor's until they can be switched off
+  // (lightsClosing).
+  g_lightsClosing = g_lightsOn && !nat::lightsReady();
+  if (g_lightsOn && !g_lightsClosing) {
+    nat::deactivateLights();
+    lightpass::ours(false);
+    game::log("lights: switched off");
+  }
   g_lightsOn = false;
+  g_lightStep = 0;
 }
 
 void drawLights(const ProjectClip &c, float t, const Pose &cam) {
