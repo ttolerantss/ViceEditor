@@ -7,6 +7,8 @@
 #include "wheels.h"
 #include "climb.h"
 #include "shots.h"
+#include "smoke.h"
+#include "stay.h"
 #include "tyremarks.h"
 
 #include <algorithm>
@@ -54,7 +56,8 @@ struct Actor {
   struct Wheels { float t, angle[wheels::kMaxWheels], spin[wheels::kMaxWheels]; };
   std::vector<Wheels> wheel;
   std::vector<std::pair<float, wheels::Springs>> springs; // by time, clips from 0.1.4 on
-  struct Smoke { int fx = 0; int tries = 0; ULONGLONG next = 0; };
+  struct Smoke { int fx = 0; int tries = 0; ULONGLONG next = 0; float heat = smoke::kWarm, at = -1.f; };
+  stay::Put put;             // vehicles: where it was last placed
   Smoke smoke[4];            // vehicles: from each wheel that spins faster than it rolls
   float touch[4][3] = {};    // vehicles: where each tyre meets the road, on the car's own axes
   bool touchKnown = false;
@@ -1067,7 +1070,7 @@ void layMarks(Actor &a, const Clip &clip, float t) {
   }
 }
 
-void smokeWheels(Actor &a, const float *spin, float ground, bool playing) {
+void smokeWheels(Actor &a, const float *spin, float ground, float t, bool playing) {
   static const bool s_on = paths::iniInt("TyreSmoke", 1) == 1;
   if (!s_on || !playing) return noSmoke(a);
   const uint32_t core = nat::joaat("core");
@@ -1083,6 +1086,8 @@ void smokeWheels(Actor &a, const float *spin, float ground, bool playing) {
     if (slip < (s.fx ? 2.5f : 4.f)) { // as for the tyre marks
       if (s.fx) nat::fxStop(s.fx);
       s.fx = 0;
+      s.heat = smoke::kWarm;
+      s.at = -1.f;
       continue;
     }
     if (s.fx && !nat::fxExists(s.fx)) s.fx = 0;
@@ -1094,13 +1099,20 @@ void smokeWheels(Actor &a, const float *spin, float ground, bool playing) {
       const float *l = a.touch[i];
       s.fx = nat::fxOnEntity(core, nat::joaat("wheel_burnout_hard"), a.handle, game::vec(l[0], l[1], l[2]), 1.f);
       static int s_logged = 0;
-      if (s_logged++ < 12)
+      if (s_logged++ < 40)
         game::log("replay: car %u wheel %d slips %.1f m/s, smoke %d at %.2f %.2f %.2f", a.id, i, slip, s.fx, l[0], l[1], l[2]);
     }
     if (s.fx) {
       s.tries = 0;
-      const float much = fminf(1.f, slip / 15.f); // the inputs its effects go by; ones it doesn't have do nothing
-      for (const char *evo : {"speed", "temperature", "burnout", "slip"}) nat::fxEvolve(s.fx, nat::joaat(evo), much);
+      if (s.at >= 0.f && t > s.at && t - s.at < 0.5f) s.heat = smoke::heat(s.heat, slip, t - s.at);
+      s.at = t;
+      const smoke::Inputs in = smoke::inputs(s.heat, slip, ground);
+      nat::fxEvolve(s.fx, nat::joaat("width"), in.width);
+      nat::fxEvolve(s.fx, nat::joaat("temp"), in.temp);
+      nat::fxEvolve(s.fx, nat::joaat("temp2"), in.temp2);
+      nat::fxEvolve(s.fx, nat::joaat("temp3"), in.temp3);
+      nat::fxEvolve(s.fx, nat::joaat("slip"), in.slip);
+      nat::fxEvolve(s.fx, nat::joaat("speed"), in.speed);
     }
   }
 }
@@ -2043,8 +2055,34 @@ void apply(float t, bool playing) {
       if (fabsf(wa->t - t) > 0.3f && fabsf(wb->t - t) > 0.3f) wa = wb = nullptr; // nobody drove it then
       else wk = wb->t > wa->t ? fminf(1.f, fmaxf(0.f, (t - wa->t) / (wb->t - wa->t))) : 0.f;
     }
-    nat::setCoords(a.handle, p);
-    nat::setRotation(a.handle, r);
+    if (a.kind == EntityKind::Vehicle) {
+      auto pose = [&](float *o) {
+        const Vector3 c = nat::coords(a.handle), q = nat::rotation(a.handle);
+        o[0] = c.x, o[1] = c.y, o[2] = c.z, o[3] = q.x, o[4] = q.y, o[5] = q.z;
+      };
+      const float want[6] = {p.x, p.y, p.z, r.x, r.y, r.z};
+      float now[6];
+      pose(now);
+      const bool stays = stay::put(a.put, want, now);
+      if (!stays) {
+        nat::setCoords(a.handle, p);
+        nat::setRotation(a.handle, r);
+        memcpy(a.put.want, want, sizeof(want));
+        pose(a.put.is);
+        a.put.have = true;
+      }
+      static int s_left = 0, s_placed = 0;
+      static ULONGLONG s_next = GetTickCount64() + 30000;
+      ++(stays ? s_left : s_placed);
+      if (GetTickCount64() >= s_next) {
+        game::log("replay: cars placed %d times, left standing %d times in 30 s", s_placed, s_left);
+        s_left = s_placed = 0;
+        s_next = GetTickCount64() + 30000;
+      }
+    } else {
+      nat::setCoords(a.handle, p);
+      nat::setRotation(a.handle, r);
+    }
     if (logNow && logged < 3) {
       ++logged;
       Vector3 now = nat::coords(a.handle);
@@ -2084,7 +2122,7 @@ void apply(float t, bool playing) {
         }
         wheels::setEach(a.handle, angle, spin);
         layMarks(a, clip, t);
-        smokeWheels(a, spin, sqrtf(v.x * v.x + v.y * v.y), playing);
+        smokeWheels(a, spin, sqrtf(v.x * v.x + v.y * v.y), t, playing);
       } else {
         noSmoke(a);
         wheels::set(a.handle, lerp(a.travel[f], a.travel[g], k) + beyond * ahead, ahead);
