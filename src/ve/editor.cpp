@@ -1,5 +1,6 @@
 // ViceEditor - the editor's screens (see editor.h).
 #include "editor.h"
+#include "actions.h"
 #include "../logfile.h"
 #include "basis.h"
 #include "binds.h"
@@ -2682,6 +2683,7 @@ void takeProjectPicture() {
     scriptWait(0);
     game::beginTick();
     input::beginFrame();
+    actions::blockThisFrame();
     nat::hideHudThisFrame(paths::iniInt("PhotoModeFlag", 1) == 1);
     session::show(g_t, false, true);
     thumbs::tick();
@@ -3251,7 +3253,7 @@ void tick() {
   static const float s_music = float(paths::iniInt("MenuMusicVolume", 40)) / 100.f;
   if (g_musicOn && !session::isOpen() && g_screen != Screen::Project && g_screen != Screen::Busy) music::play(s_music);
   else music::stop();
-  nat::blockGameplayThisFrame(); // the game's own actions too (phone, any pad)
+  actions::blockThisFrame(); // the game's own controls, whichever way the pad is read
   static const bool s_photoFlag = paths::iniInt("PhotoModeFlag", 1) == 1;
   nat::hideHudThisFrame(s_photoFlag);
   if (g_screen != Screen::Project && g_screen != Screen::Busy && !session::isOpen()) parkWorld();

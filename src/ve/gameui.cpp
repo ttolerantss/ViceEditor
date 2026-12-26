@@ -12,6 +12,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cmath>
@@ -186,6 +187,16 @@ void promptHide() {
   g_promptId = 0;
 }
 
+// The HUD's text on the picture: no plate, a dark outline all round
+// (BUTTON_PROMPT_TEXT: 12 px of #111111 at 2160p).
+static void outlined(const std::string &s, float x, float y, vui::Font f, float px, uint32_t c) {
+  for (int i = 0; i < 12; ++i) {
+    const float a = float(i) * 0.5235988f;
+    vui::text(s, x + cosf(a) * 2.5f, y + sinf(a) * 2.5f, f, px, vui::col::InkX, vui::Right);
+  }
+  vui::text(s, x, y, f, px, c, vui::Right);
+}
+
 void recordingBadge(float seconds) {
   using namespace vui;
   // HUD safeframe 95% x 90% (layout.md); prompts sit bottom right.
@@ -195,21 +206,29 @@ void recordingBadge(float seconds) {
   snprintf(t, sizeof(t), "%02d:%02d", s / 60, s % 60);
   bool blink = fmodf(time(), 1.0f) < 0.6f;
 
-  float y = g_promptId ? bottom - 92.f : bottom - 44.f; // above the native prompt
-  // REC dot + time, in the HUD's outline style (no plate).
+  float y = g_promptId ? bottom - 92.f : bottom - 66.f; // above the prompt
   float tw = measure(t, Font::Mono, 22.f);
-  text(t, right, y, Font::Mono, 22.f, col::Text, Right);
-  rect(right - tw - 22.f, y + 7.f, 12.f, 12.f, blink ? col::Rec : withAlpha(col::Rec, 0.35f), 6.f);
+  outlined(t, right, y, Font::Mono, 22.f, col::Text);
+  rect(right - tw - 26.f, y + 5.f, 16.f, 16.f, col::InkX, 8.f);
+  rect(right - tw - 24.f, y + 7.f, 12.f, 12.f, blink ? col::Rec : withAlpha(col::Rec, 0.35f), 6.f);
   if (g_promptId) return;
-  // Drawn prompt: "STOP RECORDING [key]" as a HUD help plate (HUD_HELP_BACKGROUND).
+  // The prompt, for the keyboard: the game only has pictures of a pad's buttons.
   const bool pad = input::padInUse();
-  std::string key = recorder::keyName(pad);
-  const char *label = pad ? "Hold to Stop Recording" : "Stop Recording";
-  float w = measure(pad ? "HOLD TO STOP RECORDING" : "STOP RECORDING", Font::Heavy, 20.f) + measure(key, Font::Condensed, 18.f) + 64.f;
-  float px = right - w, py = bottom - 4.f;
-  gradient(px, py - 8.f, w, 40.f, withAlpha(col::InkX, 1.0f), withAlpha(col::Ink, 0.7f), true);
-  outline(px - 1, py - 9.f, w + 2, 42.f, col::Ink, 1.5f);
-  hint(right - 12.f, py, label, key);
+  const std::string key = recorder::keyName(pad);
+  constexpr float kKey = 20.f, kLabel = 26.f;
+  const float kw = std::max(measure(key, Font::Condensed, kKey) + 12.f, kKey * 1.4f), ky = bottom - 30.f;
+  rect(right - kw - 2.5f, ky - 2.5f, kw + 5.f, kKey * 1.4f + 5.f, col::InkX, 7.f);
+  glyph(right - kw, ky, key, kKey);
+  outlined(pad ? "Hold to Stop Recording" : "Stop Recording", right - kw - 10.f, ky - 2.f, Font::Bold, kLabel, col::Text);
+}
+
+void notice(const char *title, const char *body) {
+  uint32_t id = 0;
+  vise_status_t st = VISE_ERR_NOT_SUPPORTED;
+  if (UI_HAS(notice_show)) st = g_ui.notice_show(g_ui.ctx, VISE_GAMEUI_NOTICE_TOAST, title, body, 0, 0.f, nullptr, 0, &id);
+  if (st == VISE_OK) return;
+  hostLog("gameui: the game's own message: %s", vise_status_name(st));
+  showNotification((std::string(title) + ": " + body).c_str());
 }
 
 bool editorRequested() {

@@ -27,6 +27,9 @@ void promptHide();
 // whole drawn prompt when there is no native one. Call every tick while recording.
 void recordingBadge(float seconds);
 
+// A short message as the game shows its own, bottom right; VISE's when it can't. Script thread.
+void notice(const char *title, const char *body);
+
 // The pause row was selected since the last call (the editor should open).
 bool editorRequested();
 

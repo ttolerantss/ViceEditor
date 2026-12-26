@@ -1,5 +1,6 @@
 // ViceEditor - exporting to a video file (see exporter.h).
 #include "exporter.h"
+#include "actions.h"
 #include "capture.h"
 #include "camdrive.h"
 #include "film.h"
@@ -375,6 +376,7 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
     lastTick = nowAt;
     input::beginFrame();
     vui::beginFrame();
+    actions::blockThisFrame();
     nat::hideHudThisFrame(paths::iniInt("PhotoModeFlag", 1) == 1); // as the editor does each frame
     session::show(t, !still, false);
     nat::timeScale(still ? 0.5f : pace.scale()); // for the next game frame

@@ -261,9 +261,9 @@ inline bool inBurnout(Entity veh) { return vh::invoke<BOOL>(0x03F9F3B7C0AFD657ul
 // chosen again before each start.
 inline bool fxLoaded(uint32_t pack) { return vh::invoke<BOOL>(0x6EC70A299A448D0Dull, pack) != 0; }
 inline void fxRequest(uint32_t pack) { vh::invoke<void>(0x43F2B1700D4DCAC4ull, pack); }
-inline int fxOnEntity(uint32_t pack, uint32_t fx, Entity e, const Vector3 &offset, float scale) {
+inline int fxOnEntity(uint32_t pack, uint32_t fx, Entity e, const Vector3 &offset, const Vector3 &turn, float scale) {
   vh::invoke<void>(0x3DCB22ED5EF24F80ull, pack);
-  return vh::invoke<int>(0x5841BD5608DDAE5Full, fx, e, offset, game::vec(0, 0, 0), scale, FALSE, FALSE, FALSE, FALSE, 0);
+  return vh::invoke<int>(0x5841BD5608DDAE5Full, fx, e, offset, turn, scale, FALSE, FALSE, FALSE, FALSE, 0);
 }
 inline bool fxExists(int fx) { return vh::invoke<BOOL>(0x9E1770D5622A500Aull, fx) != 0; }
 inline void fxStop(int fx) { vh::invoke<void>(0xF774ECC4DD68F0C5ull, fx, FALSE); }

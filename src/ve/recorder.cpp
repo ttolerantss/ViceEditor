@@ -606,7 +606,7 @@ void start() {
   h.origin[0] = p.x; h.origin[1] = p.y; h.origin[2] = p.z;
   snprintf(h.character, sizeof(h.character), "%016llX", (unsigned long long)nat::model(player));
   if (!g_writer.open(g_path, h)) {
-    showNotification("ViceEditor: couldn't create the clip file");
+    gameui::notice("Vice Editor", "Couldn't create the clip file");
     return;
   }
   if (thumbs::enabled()) capture::install(); // now, not half a second in: the first time takes a moment
@@ -652,16 +652,16 @@ void stop() {
     sound::dropRecording();
     DeleteFileA(g_path.c_str());
     if (g_pictured) DeleteFileA(thumbs::fileFor(g_path).c_str());
-    showNotification(ok ? "ViceEditor: clip too short, not saved" : "ViceEditor: clip could not be written");
+    gameui::notice("Vice Editor", ok ? "Clip too short, not saved" : "The clip couldn't be written");
     return;
   }
   g_lastSaved = g_path;
   sound::stopRecording(g_path, g_time);
   if (g_hitches) game::log("recorder: %d samples came after a skipped game frame; their time was put right", g_hitches);
   g_hitches = 0;
-  char msg[160];
-  snprintf(msg, sizeof(msg), "ViceEditor: clip saved (%.1f s)", g_time);
-  showNotification(msg);
+  char msg[64];
+  snprintf(msg, sizeof(msg), "Clip saved, %.1f seconds", g_time);
+  gameui::notice("Vice Editor", msg);
   game::log("recorder: clothes read late for %d peds, fuller the second time for %d, never for %d (animals have none)", g_lateLooks,
             g_fuller, bare);
   game::log("recorder: %d cars noticed from farther off", g_further);

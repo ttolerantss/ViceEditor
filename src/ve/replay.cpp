@@ -8,7 +8,6 @@
 #include "climb.h"
 #include "shots.h"
 #include "smoke.h"
-#include "stay.h"
 #include "tyremarks.h"
 
 #include <algorithm>
@@ -43,6 +42,8 @@ struct Actor {
   bool restLast = false;  // and when last recorded
   bool lightsSet = false; // vehicles: light groups set from the clip (released on unstage)
   uint32_t lightBits = 0; // vehicles: the groups last set on
+  ULONGLONG lightsAt = 0; // vehicles: when to look whether they still are
+  int lightFails = 0;     // looks in a row that found them changed
   bool stateSet = false;  // vehicles: doors / damage / dirt set from the clip; peds: weapon
   uint8_t doors[8] = {};
   uint8_t doorFails[8] = {};  // times a door was found shut although it was just opened
@@ -56,8 +57,7 @@ struct Actor {
   struct Wheels { float t, angle[wheels::kMaxWheels], spin[wheels::kMaxWheels]; };
   std::vector<Wheels> wheel;
   std::vector<std::pair<float, wheels::Springs>> springs; // by time, clips from 0.1.4 on
-  struct Smoke { int fx = 0; int tries = 0; ULONGLONG next = 0; float heat = smoke::kWarm, at = -1.f; };
-  stay::Put put;             // vehicles: where it was last placed
+  struct Smoke { int fx = 0; int tries = 0; ULONGLONG next = 0; float heat = smoke::kStart, at = -1.f; };
   Smoke smoke[4];            // vehicles: from each wheel that spins faster than it rolls
   float touch[4][3] = {};    // vehicles: where each tyre meets the road, on the car's own axes
   bool touchKnown = false;
@@ -968,7 +968,10 @@ void dressAgain(Stage &st) {
 void noSmoke(Actor &a) {
   for (Actor::Smoke &s : a.smoke) {
     if (s.fx) nat::fxStop(s.fx); // what is in the air drifts off
+    const float heat = s.heat, at = s.at; // paused in a burnout: it goes on as hot
     s = Actor::Smoke();
+    s.heat = heat;
+    s.at = at;
   }
 }
 
@@ -1079,15 +1082,13 @@ void smokeWheels(Actor &a, const float *spin, float ground, float t, bool playin
     if (++s_waits == 300) game::log("replay: the game hasn't loaded its smoke effects after 300 tries");
     return nat::fxRequest(core);
   }
-  const float r = wheels::radius(a.handle);
+  const float r = wheels::radius(a.handle), tire = wheels::width(a.handle);
   for (int i = 0; i < 4; ++i) {
     Actor::Smoke &s = a.smoke[i];
     const float slip = r > 0.f ? fabsf(spin[i]) * r - ground : 0.f; // m/s of tyre over the road
     if (slip < (s.fx ? 2.5f : 4.f)) { // as for the tyre marks
       if (s.fx) nat::fxStop(s.fx);
       s.fx = 0;
-      s.heat = smoke::kWarm;
-      s.at = -1.f;
       continue;
     }
     if (s.fx && !nat::fxExists(s.fx)) s.fx = 0;
@@ -1096,17 +1097,21 @@ void smokeWheels(Actor &a, const float *spin, float ground, float t, bool playin
       ++s.tries;
       s.next = GetTickCount64() + 500;
       if (!findTouch(a)) continue;
-      const float *l = a.touch[i];
-      s.fx = nat::fxOnEntity(core, nat::joaat("wheel_burnout_hard"), a.handle, game::vec(l[0], l[1], l[2]), 1.f);
+      const float l[3] = {a.touch[i][0], a.touch[i][1], a.touch[i][2] + r}; // the wheel's middle
+      s.fx = nat::fxOnEntity(core, nat::joaat("wheel_burnout_hard"), a.handle, game::vec(l[0], l[1], l[2]),
+                             game::rotToGame(0.f, 0.f, 180.f), smoke::size(r));
+      s.heat = smoke::begin(s.heat, s.at >= 0.f ? t - s.at : -1.f, t);
+      s.at = -1.f;
       static int s_logged = 0;
       if (s_logged++ < 40)
-        game::log("replay: car %u wheel %d slips %.1f m/s, smoke %d at %.2f %.2f %.2f", a.id, i, slip, s.fx, l[0], l[1], l[2]);
+        game::log("replay: car %u wheel %d slips %.1f m/s, smoke %d at %.2f %.2f %.2f, tire %.2f m wide, radius %.2f", a.id, i, slip, s.fx, l[0],
+                  l[1], l[2], wheels::width(a.handle), r);
     }
     if (s.fx) {
       s.tries = 0;
       if (s.at >= 0.f && t > s.at && t - s.at < 0.5f) s.heat = smoke::heat(s.heat, slip, t - s.at);
       s.at = t;
-      const smoke::Inputs in = smoke::inputs(s.heat, slip, ground);
+      const smoke::Inputs in = smoke::inputs(s.heat, slip, ground, tire, smoke::size(r));
       nat::fxEvolve(s.fx, nat::joaat("width"), in.width);
       nat::fxEvolve(s.fx, nat::joaat("temp"), in.temp);
       nat::fxEvolve(s.fx, nat::joaat("temp2"), in.temp2);
@@ -2055,34 +2060,11 @@ void apply(float t, bool playing) {
       if (fabsf(wa->t - t) > 0.3f && fabsf(wb->t - t) > 0.3f) wa = wb = nullptr; // nobody drove it then
       else wk = wb->t > wa->t ? fminf(1.f, fmaxf(0.f, (t - wa->t) / (wb->t - wa->t))) : 0.f;
     }
-    if (a.kind == EntityKind::Vehicle) {
-      auto pose = [&](float *o) {
-        const Vector3 c = nat::coords(a.handle), q = nat::rotation(a.handle);
-        o[0] = c.x, o[1] = c.y, o[2] = c.z, o[3] = q.x, o[4] = q.y, o[5] = q.z;
-      };
-      const float want[6] = {p.x, p.y, p.z, r.x, r.y, r.z};
-      float now[6];
-      pose(now);
-      const bool stays = stay::put(a.put, want, now);
-      if (!stays) {
-        nat::setCoords(a.handle, p);
-        nat::setRotation(a.handle, r);
-        memcpy(a.put.want, want, sizeof(want));
-        pose(a.put.is);
-        a.put.have = true;
-      }
-      static int s_left = 0, s_placed = 0;
-      static ULONGLONG s_next = GetTickCount64() + 30000;
-      ++(stays ? s_left : s_placed);
-      if (GetTickCount64() >= s_next) {
-        game::log("replay: cars placed %d times, left standing %d times in 30 s", s_placed, s_left);
-        s_left = s_placed = 0;
-        s_next = GetTickCount64() + 30000;
-      }
-    } else {
-      nat::setCoords(a.handle, p);
-      nat::setRotation(a.handle, r);
-    }
+    // Every tick, also where it stands already: the game only lays a car's wheels
+    // out anew, with the suspension written below, when the car is placed. Left
+    // alone, parked cars hung their wheels through the road (0.1.9).
+    nat::setCoords(a.handle, p);
+    nat::setRotation(a.handle, r);
     if (logNow && logged < 3) {
       ++logged;
       Vector3 now = nat::coords(a.handle);
@@ -2143,6 +2125,25 @@ void apply(float t, bool playing) {
         for (int i = 0; i < kLightGroupCount; ++i) {
           uint32_t m = 1u << i;
           if (!a.lightsSet || ((bits ^ a.lightBits) & m)) nat::setLightGroup(a.handle, kLightGroups[i], (bits & m) != 0);
+        }
+        // Headlights, full beam and parking lights are looked at again: X, or
+        // the game itself, may have switched them since.
+        const ULONGLONG now = GetTickCount64();
+        if (!a.lightsSet || bits != a.lightBits) a.lightsAt = now + 300, a.lightFails = 0; // time to take
+        else if (now >= a.lightsAt && a.lightFails < 6) {
+          bool same = true;
+          for (int i = 0; i < 3; ++i) {
+            const bool want = (bits >> i & 1) != 0;
+            if (nat::lightGroupOn(a.handle, kLightGroups[i]) == want) continue;
+            same = false;
+            nat::setLightGroup(a.handle, kLightGroups[i], want);
+            static int s_told = 0;
+            if (s_told++ < 40)
+              game::log("replay: car %u's light group %d had gone %s at %.2f s, %s; put back", a.id, i, want ? "off" : "on", t,
+                        playing ? "playing" : "paused");
+          }
+          a.lightFails = same ? 0 : a.lightFails + 1;
+          if (!same) a.lightsAt = now + 300;
         }
         a.lightBits = bits;
         a.lightsSet = true;

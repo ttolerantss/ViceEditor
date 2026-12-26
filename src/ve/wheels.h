@@ -23,6 +23,7 @@ bool set(const Entity &vehicle, float travel, float speed);
 // Each wheel on its own (wheelspin, locked brakes), for clips that recorded it.
 constexpr int kMaxWheels = 6;
 int read(const Entity &vehicle, float spin[kMaxWheels]); // rad/s; how many wheels, 0 = none we can reach
+float width(const Entity &vehicle);  // the first tire's, in meters; an ordinary one's if it can't be read
 float radius(const Entity &vehicle); // metres, the first wheel's; 0 = none we can reach
 bool setEach(const Entity &vehicle, const float angle[kMaxWheels], const float spin[kMaxWheels]);
 

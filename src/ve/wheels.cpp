@@ -18,7 +18,7 @@ constexpr uint64_t kWheelsOfRva = 0x0515D910u;
 constexpr uint8_t kWheelsOfBytes[16] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D,
                                         0x00, 0x00, 0x04, 0x00, 0x75, 0x3A, 0x81, 0xE1};
 constexpr size_t kComponentId = 0x9C, kWheelCount = 0x94, kWheelArray = 0x98, kWheelState = 0x1188, kWheelAngle = 0x1280,
-                 kWheelRadius = 0x1290, kStateSpin = 0x14, kSpring = 0x1180, kSpringTravel = 0x30, kSpringUp = 0x80, kTouching = 0xA0;
+                 kWheelRadius = 0x1290, kWheelWidth = 0x1298, kStateSpin = 0x14, kSpring = 0x1180, kSpringTravel = 0x30, kSpringUp = 0x80, kTouching = 0xA0;
 
 using VehicleFromHandleFn = uint8_t *(*)(const uint64_t *handle16);
 using WheelsOfFn = uint8_t *(*)(uint32_t id);
@@ -155,13 +155,13 @@ int springsOf(const Entity &vehicle, const Springs *want, Springs *out, SpringSe
   }
   return r;
 }
-float radiusOf(const uint64_t *handle) {
+float sizeOf(const uint64_t *handle, size_t field) {
   __try {
     uint8_t *veh = g_vehicleOf(handle);
     uint8_t *w = veh ? g_wheelsOf(*reinterpret_cast<uint32_t *>(veh + kComponentId)) : nullptr;
     uint8_t **list = w && *reinterpret_cast<int *>(w + kWheelCount) > 0 ? *reinterpret_cast<uint8_t ***>(w + kWheelArray) : nullptr;
     if (!list || !list[0]) return 0.f;
-    const float r = *reinterpret_cast<float *>(list[0] + kWheelRadius);
+    const float r = *reinterpret_cast<float *>(list[0] + field);
     return r > 0.05f && r < 3.0f ? r : 0.f;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return 0.f;
@@ -212,7 +212,15 @@ int read(const Entity &vehicle, float spin[kMaxWheels]) {
 float radius(const Entity &vehicle) {
   if (!vehicle.valid() || !ready()) return 0.f;
   const uint64_t handle[2] = {vehicle.a, vehicle.b};
-  return radiusOf(handle);
+  return sizeOf(handle, kWheelRadius);
+}
+float width(const Entity &vehicle) {
+  float w = 0.f;
+  if (vehicle.valid() && ready()) {
+    const uint64_t handle[2] = {vehicle.a, vehicle.b};
+    w = sizeOf(handle, kWheelWidth);
+  }
+  return w > 0.05f && w < 0.8f ? w : 0.25f;
 }
 bool setEach(const Entity &vehicle, const float angle[kMaxWheels], const float spin[kMaxWheels]) {
   float s[kMaxWheels];
