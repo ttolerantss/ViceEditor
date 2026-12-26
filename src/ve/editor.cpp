@@ -1,5 +1,6 @@
 // ViceEditor - the editor's screens (see editor.h).
 #include "editor.h"
+#include "radio.h"
 #include "actions.h"
 #include "../logfile.h"
 #include "basis.h"
@@ -31,6 +32,7 @@
 #include "vui.h"
 #include "world.h"
 
+#include <map>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -480,13 +482,14 @@ void screenMain() {
       "Continue a project you saved earlier.",
       "Review, rename and delete the clips you have recorded. Clips are kept in the ViceEditor\\Clips folder next to "
       "the mod.",
-      "Off: your car's radio is switched off while a clip records, and comes back on afterwards. A clip recorded with "
-      "the radio on keeps it: it is part of the clip's sound.",
+      "Per Clip: your car's radio is silent while a clip records, and the clip remembers the station. In a project, each "
+      "clip can then have it back, get another station, or none.\n\nRecorded: you hear the radio while recording, and it "
+      "stays in the clip's sound for good.",
       "Leave ViceEditor and go back to the game."};
   std::vector<std::string> v(std::begin(items), std::end(items));
   float bx = 96.f, by = 240.f, bw = 544.f;
-  static bool s_radio = paths::iniInt("RecordRadio", 1) == 1;
-  const std::vector<std::string> values = {"", "", "", s_radio ? "On" : "Off", ""};
+  static bool s_radio = paths::iniInt("RadioPerClip", 1) == 1;
+  const std::vector<std::string> values = {"", "", "", s_radio ? "Per Clip" : "Recorded", ""};
   int pick = list(v, &values, bx, by, bw, 8);
   float px = bx + bw + 48.f;
   std::string body = desc[g_focus];
@@ -535,7 +538,7 @@ void screenMain() {
     go(Screen::Clips);
   } else if (pick == 3) {
     s_radio = !s_radio;
-    paths::iniSet("RecordRadio", s_radio ? "1" : "0");
+    paths::iniSet("RadioPerClip", s_radio ? "1" : "0");
   } else if (pick == 4 || back()) {
     close();
   }
@@ -764,6 +767,27 @@ void screenConfirm() {
 
 // ---- Project view -------------------------------------------------------------
 bool g_focusGuide = false;            // the Focus Guide row
+std::map<std::string, radio::Moment> g_radioNotes; // by clip
+bool g_getRadio = false; // asked for in the menu, done once its frame is over
+radio::Moment &noteOf(const std::string &clip) { // read once while the editor is open
+  auto it = g_radioNotes.find(clip);
+  if (it == g_radioNotes.end()) it = g_radioNotes.emplace(clip, radio::read(clip)).first;
+  return it->second;
+}
+uint32_t stationFor(const ProjectClip &pc) { return pc.radio < 0 ? noteOf(pc.path).station : uint32_t(pc.radio); }
+bool radioReady(const ProjectClip &pc) {
+  static std::string s_path;
+  static ULONGLONG s_at = 0;
+  static bool s_has = false;
+  const std::string file = radio::soundFor(pc.path, pc.radio);
+  if (file != s_path || GetTickCount64() >= s_at) {
+    s_path = file;
+    s_at = GetTickCount64() + 500;
+    s_has = GetFileAttributesA(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+  }
+  return s_has;
+}
+
 struct Row {
   std::string label, desc;
   std::function<std::string()> value; // shown right
@@ -1926,6 +1950,38 @@ std::vector<Row> rowsFor(int tab) {
       r.noUndo = true;
       rows.push_back(r);
     }
+    {
+      const uint32_t recorded = noteOf(pc->path).station;
+      Row r;
+      r.label = "Radio";
+      r.desc = "A station from the game, for this clip only. It adds to the clip's sound: a radio heard while recording stays in it.";
+      r.value = [pc, recorded] {
+        if (pc->radio < 0) return recorded ? "As Recorded: " + radio::nameOf(recorded) : std::string("None Recorded");
+        return pc->radio ? radio::nameOf(uint32_t(pc->radio)) : std::string("Off");
+      };
+      r.adjust = [pc](int d) {
+        const auto &all = radio::stations();
+        int at = pc->radio < 0 ? 0 : 1; // as recorded, off, then the stations
+        for (size_t i = 0; pc->radio > 0 && i < all.size(); ++i)
+          if (int64_t(all[i].id) == pc->radio) at = int(i) + 2;
+        const int n = int(all.size()) + 2;
+        at = ((at + d) % n + n) % n;
+        pc->radio = at == 0 ? -1 : at == 1 ? 0 : int64_t(all[size_t(at - 2)].id);
+      };
+      rows.push_back(r);
+      if (stationFor(*pc)) {
+        const bool ready = radioReady(*pc);
+        r = Row();
+        r.label = ready ? "Get Radio Again" : "Get Radio";
+        r.desc = "The game plays the station while the clip's length goes by, and keeps it. An export does this by itself where it's missing.";
+        r.value = [ready] { return std::string(ready ? "Ready" : "Not Yet"); };
+        r.activate = [] { g_getRadio = true; };
+        r.noUndo = true;
+        rows.push_back(r);
+        rows.push_back(sliderRow("Radio Volume", "How loud the radio is in this clip.", &pc->radioVolume, 0.f, 1.f, 0.05f,
+                                 [pc] { return pct(pc->radioVolume); }));
+      }
+    }
     rows.push_back(toggleRow("Clear Traffic and People", "Keep ambient traffic and passers-by out of the shot.", &pc->hideAmbient));
     {
       Row r;
@@ -2503,6 +2559,130 @@ void drawFades() {
   if (gain < 1.f) rect(0.f, 0.f, W(), H(), withAlpha(0x000000FF, 1.f - gain));
 }
 
+void progressPanel(int done, int total, const char *status) {
+  backdrop(0.0f);
+  float w = 640.f, x = (W() - w) * 0.5f, y = H() - 220.f;
+  panel(x, y, w, 128.f);
+  text(status, x + 32.f, y + 24.f, Font::Condensed, 28.f, col::Text);
+  char b[48];
+  static float s_from = 0.f;
+  if (done <= 0) s_from = vui::time();
+  if (total > 0) {
+    snprintf(b, sizeof(b), "%d / %d", done, total);
+    text(b, x + w - 32.f, y + 26.f, Font::Mono, 24.f, col::TextMed, Right);
+  }
+  std::string left = "Esc / B cancels";
+  if (done >= 5 && done < total) {
+    int s = int((vui::time() - s_from) / float(done) * float(total - done) + 0.5f);
+    snprintf(b, sizeof(b), "About %d:%02d left.  ", s / 60, s % 60);
+    left = b + left;
+  }
+  text(left, x + 32.f, y + 94.f, Font::Regular, 18.f, col::TextMed);
+  rect(x + 32.f, y + 84.f, w - 64.f, 3.f, withAlpha(col::Text, 0.3f));
+  rect(x + 32.f, y + 84.f, (w - 64.f) * float(done) / float(total > 0 ? total : 1), 3.f, col::Accent);
+}
+
+// ---- The clips' radio (radiofile.h) ---------------------------------------------
+// The game plays the station for as long as the clip lasts, with the world held
+// still, and that is kept as the clip's radio. Blocks, drawing its own frames.
+// `why` is empty when it was cancelled.
+bool fetchRadio(const ProjectClip &pc, float seconds, std::string &why) {
+  why.clear();
+  const uint32_t station = stationFor(pc);
+  if (!station || seconds <= 0.f) return false;
+  const radio::Moment was = noteOf(pc.path);
+  const float from = pc.radio < 0 ? fminf(was.from, seconds) : 0.f;
+  const std::string file = radio::soundFor(pc.path, pc.radio), name = radio::nameOf(station), status = "Getting the Radio: " + name;
+  sound::stop();
+  music::stop();
+  session::setInput(false);
+  bool cancelled = false;
+  auto frame = [&](float done) { // one game frame
+    vui::beginFrame();
+    progressPanel(int(done * 10.f), int(seconds * 10.f), status.c_str());
+    vui::endFrame();
+    camdrive::endTick();
+    scriptWait(0);
+    game::beginTick();
+    input::beginFrame();
+    actions::blockThisFrame();
+    nat::hideHudThisFrame(paths::iniInt("PhotoModeFlag", 1) == 1);
+    session::show(g_t, false, true);
+    holdWorld(0.f);
+    sound::muteGame(false); // what is muted can't be kept
+    if (input::keyPressed(VK_ESCAPE) || input::padPressed(B)) cancelled = true;
+  };
+  // The player's own radio first: no distance, no car around it. Else the car they are in.
+  Entity car{};
+  for (const auto &tg : replay::targets())
+    if (tg.kind == EntityKind::Player) {
+      const Entity p = replay::actorOf(tg.id);
+      if (nat::exists(p) && nat::inAnyVehicle(p)) car = nat::vehicleOf(p);
+    }
+  if (!nat::exists(car)) car = game::playerVehicle();
+  bool saved = false;
+  int played = 0;
+  for (int go = 0; go < 2 && !saved && !cancelled; ++go) {
+    const Entity who = go ? car : game::playerPed();
+    const char *what = go ? "the car" : "the player";
+    if (!nat::exists(who)) continue;
+    const bool took = radio::tune(who, station);
+    const float t0 = vui::time();
+    while (!cancelled && vui::time() - t0 < 4.f && !(nat::radioOn(who) && radio::stationOf(who) == station)) frame(0.f);
+    const bool on = nat::radioOn(who) && radio::stationOf(who) == station;
+    game::log("radio: %s tuned to %08X \"%s\": %s, on %d, station %08X after %.1f s", what, station, name.c_str(), took ? "taken" : "refused",
+              nat::radioOn(who) ? 1 : 0, radio::stationOf(who), vui::time() - t0);
+    if (on && !cancelled) {
+      ++played;
+      if (pc.radio < 0) radio::skipTo(station, was);
+      const float t1 = vui::time();
+      while (!cancelled && vui::time() - t1 < 0.7f) frame(0.f); // the crackle of tuning in passes
+      sound::startRecording();
+      const float t2 = vui::time();
+      while (!cancelled && !sound::heard() && vui::time() - t2 < 4.f) frame(0.f);
+      const bool heard = sound::heard();
+      const float t3 = vui::time();
+      float at = from, loudest = 0.f;
+      while (heard && !cancelled && at < seconds) {
+        at = from + (vui::time() - t3);
+        sound::mark(fminf(at, seconds));
+        loudest = fmaxf(loudest, radio::loudness(who));
+        frame(at);
+      }
+      if (cancelled || !heard) sound::dropRecording();
+      else {
+        const auto state = sound::stopCapture(file, seconds);
+        const float t4 = vui::time();
+        while (!*state && vui::time() - t4 < 10.f) frame(seconds);
+        saved = *state == 1;
+      }
+      radio::Moment is;
+      radio::playing(who, is);
+      game::log("radio: %s: %s; loudness up to %.2f, song %08X \"%s\" (recorded %08X)", what, saved ? "kept" : cancelled ? "cancelled" : heard ? "silent" : "no sound arrived",
+                loudest, is.song, radio::textOf(is.song).c_str(), pc.radio < 0 ? was.song : 0u);
+    }
+    radio::release(who);
+  }
+  sound::forget(file);
+  if (!saved && !cancelled) why = played ? "The game played " + name + ", but no sound came through." : "The game wouldn't play " + name + " here.";
+  return saved;
+}
+
+// Before an export: what is still missing. False when cancelled.
+bool fetchMissingRadio(std::string &why) {
+  for (ProjectClip &pc : g_project.clips) {
+    if (!stationFor(pc) || pc.radioVolume <= 0.f) continue;
+    if (GetFileAttributesA(radio::soundFor(pc.path, pc.radio).c_str()) != INVALID_FILE_ATTRIBUTES) continue;
+    Clip c;
+    if (!loadClip(pc.path, c, true)) continue;
+    std::string no;
+    if (fetchRadio(pc, c.header.duration, no)) continue;
+    if (no.empty()) return false;
+    why = no; // the export goes on without it
+  }
+  return true;
+}
+
 void doExport() {
   thumbs::drop(); // the export grabs frames of its own
   dropDissolve();
@@ -2516,32 +2696,16 @@ void doExport() {
   const camtrack::Pose view = g_lastPose;
   const float at = g_t;
   g_project.save();
-  std::string err;
+  std::string err, noRadio;
   g_export.clip = std::max(0, g_export.clip);
+  if (!fetchMissingRadio(noRadio)) {
+    say("Export cancelled.");
+    g_screen = Screen::Project;
+    return;
+  }
   logfile::doing("exporting");
-  bool ok = exporter::run(g_project, g_export, path, [](int done, int total, const char *status) {
-    backdrop(0.0f);
-    float w = 640.f, x = (W() - w) * 0.5f, y = H() - 220.f;
-    panel(x, y, w, 128.f);
-    text(status, x + 32.f, y + 24.f, Font::Condensed, 28.f, col::Text);
-    char b[48];
-    static float s_from = 0.f;
-    if (done <= 0) s_from = vui::time();
-    if (total > 0) {
-      snprintf(b, sizeof(b), "%d / %d", done, total);
-      text(b, x + w - 32.f, y + 26.f, Font::Mono, 24.f, col::TextMed, Right);
-    }
-    std::string left = "Esc / B cancels";
-    if (done >= 5 && done < total) {
-      int s = int((vui::time() - s_from) / float(done) * float(total - done) + 0.5f);
-      snprintf(b, sizeof(b), "About %d:%02d left.  ", s / 60, s % 60);
-      left = b + left;
-    }
-    text(left, x + 32.f, y + 94.f, Font::Regular, 18.f, col::TextMed);
-    rect(x + 32.f, y + 84.f, w - 64.f, 3.f, withAlpha(col::Text, 0.3f));
-    rect(x + 32.f, y + 84.f, (w - 64.f) * float(done) / float(total > 0 ? total : 1), 3.f, col::Accent);
-  }, &err);
-  say(ok ? "Export finished: " + path : err, 6.f);
+  bool ok = exporter::run(g_project, g_export, path, progressPanel, &err);
+  say(ok ? "Export finished: " + path + (noRadio.empty() ? "" : "\nWithout radio. " + noRadio) : err, 6.f);
   // Back to the same moment and the same view.
   if (stageClip(std::max(0, g_export.clip))) {
     g_t = clampf(at, session::first(), session::clip()->duration());
@@ -3075,7 +3239,9 @@ void screenProject() {
     const film::Warp warp = warpOf(session::index());
     const int before = nextPlayable(session::index(), -1);
     if (g_dissolve.state == Dissolve::Over && before >= 0) in = crossAfter(before); // comes up as the last one goes
-    sound::play(pc->path, g_t, film::speedAt(*pc, g_t), pc->volume * film::fadeGain(warp.filmAt(g_t), warp.length(), in, out));
+    const float gain = film::fadeGain(warp.filmAt(g_t), warp.length(), in, out);
+    sound::play(pc->path, g_t, film::speedAt(*pc, g_t), pc->volume * gain, stationFor(*pc) ? radio::soundFor(pc->path, pc->radio) : "",
+                pc->radioVolume * gain);
   }
   else sound::stop();
   if (!fly && pc->keys.empty()) effects::apply(s, session::camHandle()); // no keys to blend: the menu's look
@@ -3174,6 +3340,7 @@ void init() {
 bool isOpen() { return g_open; }
 
 void open() {
+  g_radioNotes.clear(); // there may be new clips
   if (g_open) return;
   if (recorder::recording()) recorder::stop();
   g_open = true;
@@ -3311,6 +3478,15 @@ void tick() {
   vui::endFrame();
   setGuide(guideWanted());
   if (g_screen == Screen::Busy) doExport(); // blocks; draws its own frames
+  else if (g_getRadio) {
+    const ProjectClip *pc = g_screen == Screen::Project && session::isOpen() ? session::pclip() : nullptr;
+    if (pc && session::clip()) {
+      std::string why;
+      const bool ok = fetchRadio(*pc, session::clip()->duration(), why);
+      say(ok ? "The clip has its radio." : why.empty() ? "Cancelled." : why, ok ? 2.f : 6.f);
+    }
+  }
+  g_getRadio = false;
 }
 
 } // namespace ve::editor

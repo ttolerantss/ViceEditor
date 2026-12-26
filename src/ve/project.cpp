@@ -141,6 +141,7 @@ bool Project::save() {
     fprintf(f, "clip %s\n name %s\n trim %g %g\n speed %g\n ambient %d\n weather %lld\n time %d %d\n", c.path.c_str(),
             c.name.c_str(), c.in, c.out, c.speed, c.hideAmbient ? 1 : 0, static_cast<long long>(c.weather), c.hour, c.minute);
     fprintf(f, " volume %g\n", c.volume);
+    fprintf(f, " radio %lld %g\n", static_cast<long long>(c.radio), c.radioVolume);
     if (c.fadeIn > 0 || c.fadeOut > 0 || c.cross > 0) fprintf(f, " fades %g %g %g\n", c.fadeIn, c.fadeOut, c.cross);
     for (const SpeedPoint &r : c.ramp) fprintf(f, " ramp %.9g %g\n", r.t, r.speed);
     if (c.hasView)
@@ -214,7 +215,13 @@ bool loadProject(const std::string &path, Project &out) {
     else if (w == "weather") clip->weather = atoll(rest);
     else if (w == "time") sscanf_s(rest, "%d %d", &clip->hour, &clip->minute);
     else if (w == "volume") clip->volume = fminf(1.f, fmaxf(0.f, float(atof(rest))));
-    else if (w == "view") {
+    else if (w == "radio") {
+      long long station = -1;
+      float v = 0.7f;
+      sscanf_s(rest, "%lld %f", &station, &v);
+      clip->radio = station < -1 || station > 0xFFFFFFFFll ? -1 : station;
+      clip->radioVolume = v > 0.f ? fminf(1.f, v) : 0.f; // nan too
+    } else if (w == "view") {
       int game = 0, m = 0;
       Keyframe &v = clip->view;
       clip->hasView = sscanf_s(rest, "%d %d %d %f %f %f %f %f %f %f %f", &game, &m, &v.target, &v.pos[0], &v.pos[1], &v.pos[2],

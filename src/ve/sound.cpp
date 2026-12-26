@@ -113,6 +113,9 @@ struct Take {
   float duration = 0;
   Pcm pcm;
   double start = 0;          // clock at pcm[0]
+  bool capture = false;      // the radio, not a clip: set before state 1
+  std::atomic<bool> heard{false};
+  std::atomic<int> done{0};  // 1 saved, 2 not
 };
 std::shared_ptr<Take> g_take;
 std::atomic<int> g_threads{0};
@@ -203,6 +206,7 @@ void record(Take &t) {
       double when = stamp && !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) ? double(stamp) * 1e-7
                                                                             : clockNow() - double(frames) / kRate;
       if (t.pcm.empty()) t.start = when;
+      t.heard = true;
       // A gap (nothing was playing): silence up to where this packet belongs.
       double behind = (when - t.start) * kRate - double(t.pcm.size() / 2);
       if (behind > kRate * 0.03 && behind < kRate * 3600.0) t.pcm.resize(t.pcm.size() + size_t(behind) * 2, 0);
@@ -292,7 +296,8 @@ Pcm onClipTime(const Take &t) {
     out[i * 2 + 1] = clip16(r * k);
     from += 1.0;
   }
-  for (const Stretch &s : slowed(t.marks)) cover(out, s);
+  if (!t.capture)
+    for (const Stretch &s : slowed(t.marks)) cover(out, s);
   return out;
 }
 
@@ -308,13 +313,16 @@ DWORD WINAPI recordThread(void *arg) {
         Pcm out = onClipTime(t);
         int peak = 0;
         for (int16_t s : out) peak = std::max(peak, abs(int(s)));
-        bool ok = writeWav(t.path, out);
+        const bool silent = t.capture && peak < 100; // the radio never came on
+        bool ok = !silent && writeWav(t.path, out);
+        t.done = ok ? 1 : 2;
         game::log("sound: %s, %.2f s recorded, loudest %.0f%%%s", ok ? "saved" : "couldn't be written",
                   double(t.pcm.size() / 2) / kRate, peak / 327.67, peak ? "" : " (nothing heard from the game)");
       } else {
         game::log("sound: nothing arrived for this clip");
       }
     }
+    if (!t.done) t.done = 2;
     if (SUCCEEDED(co)) CoUninitialize();
   }
   --g_threads;
@@ -324,46 +332,53 @@ DWORD WINAPI recordThread(void *arg) {
 // ---- Playback ------------------------------------------------------------------
 struct Player {
   std::mutex lock;
-  std::shared_ptr<const Pcm> pcm;
+  std::shared_ptr<const Pcm> pcm, radio;
   double want = 0, wantAt = 0; // the playhead (samples), and when that was
-  float rate = 1, volume = 1;
+  float rate = 1, volume = 1, radioVolume = 0;
 };
 Player g_player;
 std::atomic<bool> g_playerUp{false};
 std::map<std::string, std::shared_ptr<const Pcm>> g_loaded; // script thread only
 
-void fill(int16_t *out, UINT32 frames, double lead, double &pos, std::shared_ptr<const Pcm> &cur, float &gain) {
-  std::shared_ptr<const Pcm> pcm;
+void fill(int16_t *out, UINT32 frames, double lead, double &pos, std::shared_ptr<const Pcm> &cur,
+          std::shared_ptr<const Pcm> &curRadio, float &gain, float &radioGain) {
+  std::shared_ptr<const Pcm> pcm, radio;
   double want, age;
-  float rate, volume;
+  float rate, volume, radioVolume;
   {
     std::lock_guard<std::mutex> g(g_player.lock);
     pcm = g_player.pcm;
+    radio = g_player.radio;
+    radioVolume = g_player.radioVolume;
     rate = g_player.rate;
     volume = g_player.volume;
     want = g_player.want;
     age = clockNow() - g_player.wantAt;
   }
-  bool on = pcm && age < 0.25; // no call for a while: paused, loading or closed
+  bool on = (pcm || radio) && age < 0.25; // no call for a while: paused, loading or closed
   double ideal = want + (age + lead) * kRate * rate;
   double off = ideal - pos;
-  bool jump = on && (pcm != cur || fabs(off) > kRate * 0.12);
-  if (jump && (gain < 0.001f || !cur)) {
+  bool jump = on && (pcm != cur || radio != curRadio || fabs(off) > kRate * 0.12);
+  if (jump && ((gain < 0.001f && radioGain < 0.001f) || (!cur && !curRadio))) {
     pos = ideal;
     cur = pcm;
+    curRadio = radio;
+    gain = radioGain = 0.f;
     off = 0;
     jump = false;
   }
   // Fade out before a jump, then start again at the new place.
-  const float target = on && !jump ? volume : 0.f, step = 1.f / 240.f;
+  const float target = on && !jump ? volume : 0.f, radioTarget = on && !jump ? radioVolume : 0.f, step = 1.f / 240.f;
   // Small drift is made up by playing a touch faster or slower.
   double adv = rate * (1.0 + std::max(-0.02, std::min(0.02, off / kRate * 0.5)));
   for (UINT32 i = 0; i < frames; ++i) {
     gain += std::max(-step, std::min(step, target - gain));
-    float l = 0, r = 0;
+    radioGain += std::max(-step, std::min(step, radioTarget - radioGain));
+    float l = 0, r = 0, rl = 0, rr = 0;
     if (cur && gain > 0.f) at(*cur, pos, l, r);
-    out[i * 2] = clip16(l * gain);
-    out[i * 2 + 1] = clip16(r * gain);
+    if (curRadio && radioGain > 0.f) at(*curRadio, pos, rl, rr);
+    out[i * 2] = clip16(l * gain + rl * radioGain);
+    out[i * 2 + 1] = clip16(r * gain + rr * radioGain);
     pos += adv;
   }
 }
@@ -394,8 +409,8 @@ void playLoop() {
   if (SUCCEEDED(hr)) hr = client->Start();
   if (FAILED(hr)) game::log("sound: can't play in the editor (%08X)", unsigned(hr));
   double pos = 0, idleSince = clockNow();
-  std::shared_ptr<const Pcm> cur;
-  float gain = 0;
+  std::shared_ptr<const Pcm> cur, curRadio;
+  float gain = 0, radioGain = 0;
   while (SUCCEEDED(hr) && !g_quit) {
     WaitForSingleObject(ev, 100);
     UINT32 queued = 0;
@@ -403,9 +418,9 @@ void playLoop() {
     if (FAILED(hr) || queued >= size) continue;
     BYTE *data = nullptr;
     if (FAILED(hr = ren->GetBuffer(size - queued, &data))) continue;
-    fill(reinterpret_cast<int16_t *>(data), size - queued, double(queued) / kRate, pos, cur, gain);
+    fill(reinterpret_cast<int16_t *>(data), size - queued, double(queued) / kRate, pos, cur, curRadio, gain, radioGain);
     ren->ReleaseBuffer(size - queued, 0);
-    if (gain > 0.f) idleSince = clockNow();
+    if (gain > 0.f || radioGain > 0.f) idleSince = clockNow();
     else if (clockNow() - idleSince > 10.0) break; // play() starts it again
   }
   if (client) client->Stop();
@@ -427,11 +442,12 @@ DWORD WINAPI playThread(void *) {
   return 0;
 }
 
-std::shared_ptr<const Pcm> loaded(const std::string &clipPath) {
-  auto it = g_loaded.find(clipPath);
+std::shared_ptr<const Pcm> loaded(const std::string &file) {
+  if (file.empty()) return nullptr;
+  auto it = g_loaded.find(file);
   if (it != g_loaded.end()) return it->second;
-  auto pcm = readWav(fileFor(clipPath));
-  g_loaded[clipPath] = pcm; // null too: a clip without sound isn't looked for every frame
+  auto pcm = readWav(file);
+  g_loaded[file] = pcm; // null too: a clip without sound isn't looked for every frame
   return pcm;
 }
 
@@ -604,22 +620,39 @@ void stopRecording(const std::string &clipPath, float duration) {
   g_take.reset();
 }
 
+bool heard() { return g_take && g_take->heard; }
+
+std::shared_ptr<const std::atomic<int>> stopCapture(const std::string &file, float duration) {
+  if (!g_take) return std::make_shared<std::atomic<int>>(2);
+  auto take = g_take;
+  g_take.reset();
+  take->path = file;
+  take->duration = duration;
+  take->capture = true;
+  take->state = 1;
+  return std::shared_ptr<const std::atomic<int>>(take, &take->done);
+}
+
+void forget(const std::string &file) { g_loaded.erase(file); }
+
 void dropRecording() {
   if (g_take) g_take->state = 2;
   g_take.reset();
 }
 
-void play(const std::string &clipPath, float t, float speed, float volume) {
-  auto pcm = loaded(clipPath);
+void play(const std::string &clipPath, float t, float speed, float volume, const std::string &radio, float radioVolume) {
+  auto pcm = loaded(fileFor(clipPath)), extra = loaded(radio);
   {
     std::lock_guard<std::mutex> g(g_player.lock);
     g_player.pcm = pcm;
+    g_player.radio = extra;
+    g_player.radioVolume = radioVolume;
     g_player.want = double(t) * kRate;
     g_player.wantAt = clockNow();
     g_player.rate = speed;
     g_player.volume = volume;
   }
-  if (!pcm || g_playerUp.exchange(true)) return;
+  if ((!pcm && !extra) || g_playerUp.exchange(true)) return;
   ++g_threads;
   if (HANDLE h = CreateThread(nullptr, 0, playThread, nullptr, 0, nullptr)) CloseHandle(h);
   else {
@@ -636,6 +669,7 @@ void stop() {
 void release() {
   std::lock_guard<std::mutex> g(g_player.lock);
   g_player.pcm.reset();
+  g_player.radio.reset();
   g_loaded.clear();
 }
 
@@ -650,14 +684,19 @@ bool mix(const std::vector<Segment> &segments, const std::string &wavPath) {
     if (last <= first) continue;
     if (last * 2 > out.size()) out.resize(last * 2, 0);
     auto pcm = s.volume > 0.f ? readWav(fileFor(s.clipPath)) : nullptr;
-    if (!pcm) continue;
+    auto radio = s.radioVolume > 0.f && !s.radio.empty() ? readWav(s.radio) : nullptr;
+    if (!pcm && !radio) continue;
     any = true;
     const size_t n = last - first;
     for (size_t i = 0; i < n; ++i) {
-      float l, r;
+      float l = 0, r = 0, rl = 0, rr = 0;
       const double film = double(i) / kRate;
-      at(*pcm, (s.warp ? s.warp->clipAt(film) : double(s.from) + film * s.speed) * kRate, l, r);
-      float k = s.volume * std::min(1.f, float(std::min(i, n - 1 - i)) / 240.f); // no click at a cut
+      const double place = (s.warp ? s.warp->clipAt(film) : double(s.from) + film * s.speed) * kRate;
+      if (pcm) at(*pcm, place, l, r);
+      if (radio) at(*radio, place, rl, rr);
+      l = l * s.volume + rl * s.radioVolume;
+      r = r * s.volume + rr * s.radioVolume;
+      float k = std::min(1.f, float(std::min(i, n - 1 - i)) / 240.f); // no click at a cut
       k *= film::fadeGain(film, s.seconds, s.fadeIn, s.fadeOut);
       int16_t *o = &out[(first + i) * 2]; // in a crossfade, on top of the end of the last one
       o[0] = clip16(o[0] + l * k);

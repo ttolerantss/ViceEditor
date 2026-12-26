@@ -1,5 +1,6 @@
 // ViceEditor - exporting to a video file (see exporter.h).
 #include "exporter.h"
+#include "radiofile.h"
 #include "actions.h"
 #include "capture.h"
 #include "camdrive.h"
@@ -357,6 +358,8 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
       s.clipPath = pc.path;
       s.warp = cuts[i].warp;
       s.volume = pc.volume;
+      if (pc.radio != 0) s.radio = radio::soundFor(pc.path, pc.radio); // skipped where there is none
+      s.radioVolume = pc.radioVolume;
       s.seconds = double(cuts[i].frames) / double(o.fps);
       s.overlap = before;
       s.fadeIn = before > 0.f ? before : cuts[i].in;

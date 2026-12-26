@@ -148,6 +148,8 @@ struct ProjectClip {
   int64_t weather = -1;          // weather hash; -1 = as recorded (64-bit: half of all hashes are negative as an int)
   int hour = -1, minute = 0;     // -1 = as recorded
   float volume = 1.0f;           // the clip's own sound, 0..1
+  int64_t radio = -1;            // -1 as recorded, 0 off, else the station (radiofile.h)
+  float radioVolume = 0.7f;      // 0..1
   // Where the camera was left while the clip has no keyframes: each clip opens
   // with its own view again, and exports with it.
   bool hasView = false;

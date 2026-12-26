@@ -41,7 +41,8 @@ It doesn't capture video. It records what happened: where everyone was, how they
 
 **Record**
 - Press **F5**, or hold **RB + D-pad Right**, to start and stop. A prompt in the bottom right shows that you're recording.
-- Clips keep people's full body movement, clothes, weapons and shots, and vehicles with their parts, paint, lights, wheels, doors and damage. The game's sound is saved beside each clip; turn Radio in Recordings off in the main menu to leave your car's radio out of it.
+- Clips keep people's full body movement, clothes, weapons and shots, and vehicles with their parts, paint, lights, wheels, doors and damage. The game's sound is saved beside each clip.
+- Your car's radio is silent while a clip records, so each clip in a project can have its own: the station you had on, another one, or none. Set Radio in Recordings to Recorded in the main menu to hear it, and keep it in the clip's sound for good.
 
 **Edit**
 - Open **Vice Editor** from the pause menu. The menus are drawn in the game's own style.

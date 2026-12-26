@@ -11,6 +11,7 @@
 #pragma once
 #include "film.h"
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,9 +29,16 @@ void mark(float clipTime);
 void stopRecording(const std::string &clipPath, float duration); // written in the background
 void dropRecording();                                            // the clip wasn't kept
 
+// The radio alone, played by the game for us to keep (radiofile.h). Between the
+// two: mark(), from when heard() says that sound comes in.
+bool heard();
+// Into `file`. state: 0 still writing, 1 saved, 2 not (nothing was heard, or a write error).
+std::shared_ptr<const std::atomic<int>> stopCapture(const std::string &file, float duration);
+void forget(const std::string &file); // it changed: read it again
+
 // Playback: call play() every frame while the clip plays, at its clip time.
 // It also fades out by itself when the calls stop coming (loading, closed).
-void play(const std::string &clipPath, float t, float speed, float volume);
+void play(const std::string &clipPath, float t, float speed, float volume, const std::string &radio = "", float radioVolume = 0.f);
 void stop();    // paused: fades out at once
 void release(); // forget the loaded sounds (the project was closed)
 
@@ -42,6 +50,8 @@ struct Segment {
   std::shared_ptr<const film::Warp> warp; // with a speed ramp: instead of from and speed
   double overlap = 0;                     // starts this long before the last one ends (a crossfade)
   float fadeIn = 0, fadeOut = 0;          // seconds of output
+  std::string radio;                      // the radio's own file, or empty
+  float radioVolume = 0;
 };
 // The segments one after the other as one .wav. False when none has sound (or on a write error).
 bool mix(const std::vector<Segment> &segments, const std::string &wavPath);

@@ -1,5 +1,6 @@
 // ViceEditor - recorded clips (see clip.h).
 #include "clip.h"
+#include "radiofile.h"
 #include "sound.h"
 #include "thumbs.h"
 #include "paths.h"
@@ -427,6 +428,10 @@ bool deleteClip(const std::string &path) {
     from += jpg;
     from.push_back('\0');
   }
+  for (const std::string &f : radio::files(path)) { // and its radio
+    from += f;
+    from.push_back('\0');
+  }
   SHFILEOPSTRUCTA op{};
   op.wFunc = FO_DELETE;
   op.pFrom = from.c_str();
@@ -441,6 +446,7 @@ bool renameClip(const std::string &path, const std::string &newName) {
   if (!MoveFileExA(path.c_str(), to.c_str(), 0)) return false;
   MoveFileExA(sound::fileFor(path).c_str(), sound::fileFor(to).c_str(), 0); // its sound, when it has any
   MoveFileExA(thumbs::fileFor(path).c_str(), thumbs::fileFor(to).c_str(), 0); // and its picture
+  radio::rename(path, to);
   return true;
 }
 

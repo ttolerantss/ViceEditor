@@ -1,5 +1,6 @@
 // ViceEditor - recording gameplay into clips (see recorder.h).
 #include "recorder.h"
+#include "radio.h"
 #include "binds.h"
 #include "capture.h"
 #include "clip.h"
@@ -73,7 +74,8 @@ int g_fuller = 0; // peds whose clothes were read again with more pieces
 size_t g_asker = 0; // whose surroundings are looked at next (see lookFurther)
 int g_further = 0;  // cars first seen that way
 bool g_recState = true, g_recWeapons = true, g_recCamera = true, g_recSound = true;
-bool g_noRadio = false; // RecordRadio=0
+bool g_noRadio = false; // RadioPerClip=1
+radio::Moment g_radioWas; // what would have been heard
 int g_impacts = 0; // bullets seen to land
 int g_hitches = 0; // samples whose time was corrected (see catchUp)
 float g_nextWorld = 0;
@@ -562,7 +564,8 @@ void init() {
 }
 
 // The radio is part of the sound the game plays, so it can't be taken out of a
-// clip afterwards. With RecordRadio=0 the car's own is off while one records.
+// clip afterwards. With RadioPerClip=1 it is off while one records, and what it
+// played is noted beside the clip, for the editor to put back.
 Entity g_radioCar{};
 void quietRadio() {
   static ULONGLONG s_next = 0;
@@ -570,6 +573,13 @@ void quietRadio() {
   s_next = GetTickCount64() + 250; // the game may turn it on again, or the car change
   const Entity car = game::playerVehicle();
   if (!nat::exists(car) || !nat::radioOn(car)) return;
+  radio::Moment m;
+  if (!g_radioWas.station && radio::playing(car, m)) {
+    m.from = g_time;
+    g_radioWas = m;
+    game::log("recorder: the radio was on: %s (%08X), song %08X \"%s\", %.1f s into %.1f s", radio::nameOf(m.station).c_str(), m.station,
+              m.song, radio::textOf(m.song).c_str(), m.at, m.length);
+  }
   nat::radio(car, false);
   if (!(car == g_radioCar)) game::log("recorder: the car's radio is off while recording");
   g_radioCar = car;
@@ -617,7 +627,8 @@ void start() {
   g_nextWorld = 0;
   releaseTracked();
   g_radioCar = Entity{};
-  g_noRadio = paths::iniInt("RecordRadio", 1) == 0; // the main menu changes it
+  g_noRadio = paths::iniInt("RadioPerClip", 1) == 1; // the main menu changes it
+  g_radioWas = radio::Moment();
   if (g_noRadio) quietRadio();
   if (g_recSound) sound::startRecording();
   game::log("recording to %s", g_path.c_str());
@@ -657,6 +668,7 @@ void stop() {
   }
   g_lastSaved = g_path;
   sound::stopRecording(g_path, g_time);
+  if (g_radioWas.station && !radio::write(g_path, g_radioWas)) game::log("recorder: the clip's radio couldn't be noted");
   if (g_hitches) game::log("recorder: %d samples came after a skipped game frame; their time was put right", g_hitches);
   g_hitches = 0;
   char msg[64];
