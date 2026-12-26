@@ -2520,7 +2520,7 @@ void drawPanel(const std::vector<Row> &rows) {
   float tx = px + 20.f;
   tx += glyph(tx, py + 18.f, g("Q", "LB"), 16.f) + 14.f;
   float rbW = glyphWidth(g("E", "RB"), 16.f), rbX = px + pw - 20.f - rbW;
-  static const bool s_lightsTab = paths::iniInt("EditorLights", 0) == 1;
+  static const bool s_lightsTab = paths::iniInt("EditorLights", 1) == 1;
   static const char *kTabsNoLights[] = {"CAMERA", "EFFECTS", "CLIP", "EXPORT"};
   if (s_lightsTab) tabStrip(tx, py + 18.f, kTabs, 5, g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
   else tabStrip(tx, py + 18.f, kTabsNoLights, 4, g_tab > 2 ? g_tab - 1 : g_tab, 20.f, rbX - 14.f - tx, g_tabEdges);
@@ -2642,9 +2642,7 @@ void screenProject() {
   g_export.clip = session::index();
 
   // Tabs: Q/E or LB/RB.
-  // The Lighting tab stays out until it is the Photo Studio's own light system
-  // (EditorLights=1 shows our stand-in for testing; it crashed the game on 12-21).
-  static const bool s_lights = paths::iniInt("EditorLights", 0) == 1;
+  static const bool s_lights = paths::iniInt("EditorLights", 1) == 1; // Photo Studio's own light system
   auto stepTab = [](int d) {
     do g_tab = (g_tab + d + 5) % 5;
     while (g_tab == 2 && !s_lights);

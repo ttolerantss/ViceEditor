@@ -264,10 +264,11 @@ namespace {
 // The game lights standing in for the clip's lights, one per Light.
 std::vector<int> g_ids;
 std::vector<int> g_presetSet; // the preset each was last given (-1 none)
+std::vector<unsigned> g_ownSet; // and which of its values were replaced since (Light::overrides)
 const ProjectClip *g_litClip = nullptr;
 bool g_lightsOn = false;
 bool gameLights() {
-  static const bool on = paths::iniInt("EditorLights", 0) == 1 && paths::iniInt("GameLights", 1) == 1;
+  static const bool on = paths::iniInt("EditorLights", 1) == 1 && paths::iniInt("GameLights", 1) == 1;
   return on;
 }
 Vector3 dirFrom(float pitchDeg, float yawDeg) {
@@ -340,6 +341,7 @@ void clearLights() {
   for (int id : g_ids) nat::removeLight(id);
   g_ids.clear();
   g_presetSet.clear();
+  g_ownSet.clear();
   g_litClip = nullptr;
   if (g_lightsOn && g_editing != -2) nat::lightEditing(false);
   g_editing = -2;
@@ -352,8 +354,8 @@ void clearLights() {
 }
 
 void drawLights(const ProjectClip &c, float t, const Pose &cam) {
-  static const bool s_enabled = paths::iniInt("EditorLights", 0) == 1;
-  if (!s_enabled) return; // off unless EditorLights=1: our stand-in for Photo Studio's lights has crashed the game
+  static const bool s_enabled = paths::iniInt("EditorLights", 1) == 1;
+  if (!s_enabled) return;
   if (gameLights() && !g_lightsOn && c.lights.empty()) return; // nothing to light yet
   if (gameLights() && !lightsUsable()) return;                 // presets still loading
   const int n = gameLights() ? nat::lightPresetCount() : 0;
@@ -371,12 +373,14 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
       nat::lightFalloff(id, 2.5f);
       g_ids.push_back(id);
       g_presetSet.push_back(p);
+      g_ownSet.push_back(0);
       game::log("lights: added game light %d (preset %d of %d)", id, p, n);
     }
     while (g_ids.size() > want) {
       nat::removeLight(g_ids.back());
       g_ids.pop_back();
       g_presetSet.pop_back();
+      g_ownSet.pop_back();
     }
   }
   for (size_t i = 0; i < want; ++i) {
@@ -398,12 +402,17 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
     }
     int id = g_ids[i];
     const int preset = clampPreset(l.preset, n);
-    if (g_presetSet[i] != preset) { // the preset copy resets type, colour, shadows, falloff, cone and area
+    // The preset copy resets type, colour, shadows, falloff, cone and area. Sent again
+    // too when a value of its own is gone (preset colour, or the light before it deleted).
+    const unsigned own = l.overrides();
+    if (g_presetSet[i] != preset || (g_ownSet[i] & ~own)) {
       nat::lightPreset(id, preset);
       g_presetSet[i] = preset;
+      g_ownSet[i] = 0;
     }
     nat::lightVisible(id, placed);
     if (!placed) continue;
+    g_ownSet[i] = own;
     Vector3 d = dirFrom(l.aim[0], l.aim[1]);
     if (l.aimAtTarget && haveTarget) {
       float dx = tp.x - p.x, dy = tp.y - p.y, dz = tp.z + 0.6f - p.z;

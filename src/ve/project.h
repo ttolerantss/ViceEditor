@@ -87,6 +87,13 @@ struct Keyframe {
 enum class LightMode : uint8_t { World = 0, Attached, Camera, Count };
 const char *lightModeName(LightMode m);
 struct Light {
+  // Which of the preset's values this light has its own of, one bit each.
+  unsigned overrides() const {
+    const bool own[] = {type >= 0, inner >= 0, outer >= 0, areaW >= 0, areaH >= 0, rectH >= 0, rectV >= 0, customColour, softness >= 0, shadowMode >= 0};
+    unsigned bits = 0;
+    for (unsigned i = 0; i < sizeof(own); ++i) bits |= unsigned(own[i]) << i;
+    return bits;
+  }
   bool on = true;
   LightMode mode = LightMode::Attached;
   int target = -1;               // ClipEntity id (Attached), -1 = player
