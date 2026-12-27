@@ -43,6 +43,7 @@ const Item kSettings[] = {
     {"EditorLights", "1", "The Lighting tab, with Photo Studio's own lights. Set to 0 if the game crashes when a light is added (1 on, 0 off)"},
     {"StagingSeconds", "60", "Longest time spent placing passers-by and traffic for each clip when a project opens"},
     {"TyreSmoke", "1", "Smoke from wheels that spin faster than the car rolls (1 on, 0 off)"},
+    {"WheelDust", "1", "Dust, dirt, sand, grass and spray thrown up by the tires, by the ground they are on (1 on, 0 off)"},
     {"TyreMarkWidth", "24", "Tyre marks from sliding wheels: their width in cm (0 = none)"},
     {"BoneSizes", "1", "Play back the recorded sizes of muscles and clothes (1 on, 0 off)"},
     {"StandInPeds", "24", "Most people shown per clip. Lower it if playback is slow"},

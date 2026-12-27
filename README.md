@@ -73,9 +73,9 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - In the editor, a crossfade holds the last picture of the clip that ends. Exports blend both clips moving.
 - Only the people and vehicles nearest to you are recorded and played back. Traffic farther off can appear late or be missing.
 - Clips recorded before clothes were saved play back with people in other outfits.
-- Explosions are saved with new clips but don't play back yet. Facial animation, and dust and dirt from the wheels, aren't in yet.
+- Explosions are saved with new clips but don't play back yet. Facial animation isn't in yet.
 - Animals may play back in another coat than the one recorded.
-- Lighting, a radio for each clip, cloth movement, breaking windows, doors, burnout smoke and tire marks are the newest parts, and still being tested in the game.
+- Lighting, a radio for each clip, cloth movement, breaking windows, doors, burnout smoke, tire marks, and dust and dirt from the wheels are the newest parts, and still being tested in the game.
 
 ## Requirements
 

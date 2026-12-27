@@ -10,6 +10,7 @@
 #include "wheels.h"
 #include "climb.h"
 #include "shots.h"
+#include "ground.h"
 #include "smoke.h"
 #include "tyremarks.h"
 
@@ -62,8 +63,19 @@ struct Actor {
   struct Wheels { float t, angle[wheels::kMaxWheels], spin[wheels::kMaxWheels]; };
   std::vector<Wheels> wheel;
   std::vector<std::pair<float, wheels::Springs>> springs; // by time, clips from 0.1.4 on
-  struct Smoke { int fx = 0; int tries = 0; ULONGLONG next = 0; float heat = smoke::kStart, at = -1.f; };
+  struct Smoke { int fx = 0; uint32_t name = 0; int tries = 0; ULONGLONG next = 0; float heat = smoke::kStart, at = -1.f; };
   Smoke smoke[4];            // vehicles: from each wheel that spins faster than it rolls
+  // Vehicles: the ground under each wheel, and what is thrown up from it: by
+  // rolling (0) and by slipping (1).
+  struct Dust {
+    struct Fx { int fx = 0; uint32_t name = 0; int tries = 0; ULONGLONG next = 0; } fx[2];
+    dust::Rule rule;
+    bool known = false, looked = false;
+    float at[3] = {};
+  };
+  Dust dust[4];
+  int spots = -1;            // vehicles: wheels that can do so, 4 or 2 (a bike), 0 = none, -1 = not looked for
+  float spot[4][3] = {};     // each one's middle, on the car's own axes
   float touch[4][3] = {};    // vehicles: where each tyre meets the road, on the car's own axes
   bool touchKnown = false;
   std::vector<tyremarks::Mark> marks; // vehicles: the rubber it leaves, in order of time
@@ -78,6 +90,8 @@ struct Actor {
   bool solid = false;        // peds: can be hit, while a bullet comes their way
   ULONGLONG weaponAt = 0;    // peds: when the weapon was last put in the hand
 };
+
+float g_ownDirt = -1.f; // how dirty the player's own car really is; < 0: not touched
 
 // A car's recorded condition at the playhead: doors, dirt, and on
 // our own stand-ins the damage (windows, tyres, doors off), which can only be
@@ -116,7 +130,12 @@ void applyVehicleState(Actor &a, const ClipEvent &e, const ClipEvent *next, floa
     }
     a.doors[d] = ang == 0xFF ? 0xFE : ang; // 0xFF: "not known" (after a repair)
   }
-  if (!a.spawned) { a.stateSet = true; return; } // the player's own car: no damage or dirt written to it
+  if (!a.spawned) { // the player's own car: no damage written to it; its dirt is put back afterwards
+    if (g_ownDirt < 0.f) g_ownDirt = nat::dirt(a.handle);
+    nat::setDirt(a.handle, e.v[1]);
+    a.stateSet = true;
+    return;
+  }
   uint32_t bits = evBits(e, 4) & ~windowBase, dmg = bits & 0x00FFFFFFu; // windows open / missing from the start aren't damage
   if (a.stateSet && (a.damage & 0x00FFFFFFu & ~dmg)) { // scrubbed back past damage: repair, then re-apply
     nat::vehicleFixed(a.handle);
@@ -1170,7 +1189,9 @@ void smokeWheels(Actor &a, const float *spin, float ground, float t, bool playin
   for (int i = 0; i < 4; ++i) {
     Actor::Smoke &s = a.smoke[i];
     const float slip = r > 0.f ? fabsf(spin[i]) * r - ground : 0.f; // m/s of tyre over the road
-    if (slip < (s.fx ? 2.5f : 4.f)) { // as for the tyre marks
+    // Hard ground where we can't tell; on dirt, sand and grass the game has none.
+    const uint32_t name = a.dust[i].known ? a.dust[i].rule.burn : nat::joaat("wheel_burnout_hard");
+    if (slip < (s.fx ? 2.5f : 4.f) || !name || (s.fx && s.name != name)) { // as for the tyre marks
       if (s.fx) nat::fxStop(s.fx);
       s.fx = 0;
       continue;
@@ -1182,7 +1203,8 @@ void smokeWheels(Actor &a, const float *spin, float ground, float t, bool playin
       s.next = GetTickCount64() + 500;
       if (!findTouch(a)) continue;
       const float l[3] = {a.touch[i][0], a.touch[i][1], a.touch[i][2] + r}; // the wheel's middle
-      s.fx = nat::fxOnEntity(core, nat::joaat("wheel_burnout_hard"), a.handle, game::vec(l[0], l[1], l[2]),
+      s.name = name;
+      s.fx = nat::fxOnEntity(core, name, a.handle, game::vec(l[0], l[1], l[2]),
                              game::rotToGame(0.f, 0.f, 180.f), smoke::size(r));
       s.heat = smoke::begin(s.heat, s.at >= 0.f ? t - s.at : -1.f, t);
       s.at = -1.f;
@@ -1202,6 +1224,134 @@ void smokeWheels(Actor &a, const float *spin, float ground, float t, bool playin
       nat::fxEvolve(s.fx, nat::joaat("temp3"), in.temp3);
       nat::fxEvolve(s.fx, nat::joaat("slip"), in.slip);
       nat::fxEvolve(s.fx, nat::joaat("speed"), in.speed);
+    }
+  }
+}
+
+int g_dusts = 0; // effects of this kind in the world
+
+void stopDust(Actor::Dust::Fx &d) {
+  if (d.fx) {
+    nat::fxStop(d.fx); // what is in the air settles
+    --g_dusts;
+  }
+  d.fx = 0;
+}
+void noDust(Actor &a) {
+  for (Actor::Dust &d : a.dust) {
+    for (Actor::Dust::Fx &f : d.fx) {
+      stopDust(f);
+      f = Actor::Dust::Fx();
+    }
+    d.known = d.looked = false;
+  }
+}
+
+// The middle of each wheel, once. Bikes have two.
+void findSpots(Actor &a) {
+  static const char *const kBones[4] = {"wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"};
+  a.spots = 0;
+  bool has[4] = {};
+  for (int i = 0; i < 4; ++i) {
+    const int bone = nat::boneNamed(a.handle, nat::joaat(kBones[i]));
+    if (bone < 0) continue;
+    const Vector3 l = game::worldToLocal(a.handle, nat::bonePosition(a.handle, bone));
+    has[i] = fabsf(l.x) < 3.f && fabsf(l.y) < 8.f && fabsf(l.z) < 3.f && fabsf(l.y) > 0.1f;
+    a.spot[i][0] = l.x;
+    a.spot[i][1] = l.y;
+    a.spot[i][2] = l.z;
+  }
+  if (has[0] && has[1] && has[2] && has[3]) a.spots = 4;
+  else if (has[0] && has[2] && !has[1] && !has[3]) {
+    a.spots = 2;
+    for (int k = 0; k < 3; ++k) a.spot[1][k] = a.spot[2][k];
+  }
+}
+
+// Keeps one effect going at a wheel's foot while it is wanted, as the game does.
+// Null: not running.
+Actor::Dust::Fx *dustFx(Actor &a, Actor::Dust::Fx &f, uint32_t name, bool wanted, const Vector3 &foot, float toward, float size) {
+  if (f.fx && !nat::fxExists(f.fx)) {
+    f.fx = 0;
+    --g_dusts;
+  }
+  if (f.fx && (!wanted || f.name != name)) stopDust(f);
+  if (!wanted || !name) return nullptr;
+  if (f.name != name) f.tries = 0, f.next = 0;
+  if (!f.fx) {
+    if (f.tries >= 5 || GetTickCount64() < f.next || g_dusts >= 96) return nullptr;
+    ++f.tries;
+    f.next = GetTickCount64() + 500;
+    f.name = name;
+    f.fx = nat::fxOnEntity(nat::joaat("core"), name, a.handle, foot, game::rotToGame(0.f, 0.f, toward), size);
+    static int s_logged = 0;
+    if (s_logged++ < 40)
+      game::log("replay: car %u throws up %08X, effect %d at %.2f %.2f %.2f facing %.0f", a.id, name, f.fx, foot.x, foot.y, foot.z, toward);
+    if (!f.fx) return nullptr;
+    ++g_dusts;
+  }
+  f.tries = 0;
+  nat::fxOffsets(f.fx, foot, game::rotToGame(0.f, 0.f, toward));
+  return &f;
+}
+
+// Dust, dirt, sand, grass and spray, as the game's own wheels throw them up.
+// Placed cars don't touch the road, so theirs make none. p, rot: the car's place
+// (rot in degrees); v: m/s; spin: each wheel's rad/s, null = none recorded.
+void dustWheels(Actor &a, const Vector3 &p, const float rot[3], const Vector3 &v, const float *spin, bool playing) {
+  static const bool s_on = paths::iniInt("WheelDust", 1) == 1;
+  if (!s_on || !playing) return noDust(a);
+  if (a.spots < 0) findSpots(a);
+  if (!a.spots) return;
+  const float r = wheels::radius(a.handle);
+  const Vector3 cam = nat::renderedCamCoord();
+  const float dx = p.x - cam.x, dy = p.y - cam.y, dz = p.z - cam.z, away = sqrtf(dx * dx + dy * dy + dz * dz);
+  if (r <= 0.f || away > 600.f) return noDust(a);
+  const uint32_t core = nat::joaat("core");
+  if (!nat::fxLoaded(core)) return nat::fxRequest(core);
+  const tyremarks::Axes ax = tyremarks::axesOf(rot);
+  const float right = v.x * ax.x[0] + v.y * ax.x[1] + v.z * ax.x[2], ahead = v.x * ax.y[0] + v.y * ax.y[1] + v.z * ax.y[2];
+  const float ground = sqrtf(right * right + ahead * ahead), size = smoke::size(r);
+  const bool bike = a.spots == 2, rain = ground::wet();
+  const float width = smoke::inputs(0.f, 0.f, 0.f, wheels::width(a.handle), size).width;
+  for (int i = 0; i < a.spots; ++i) {
+    Actor::Dust &d = a.dust[i];
+    const float *l = a.spot[i];
+    float w[3];
+    const float at[3] = {p.x, p.y, p.z};
+    for (int k = 0; k < 3; ++k) w[k] = at[k] + ax.x[k] * l[0] + ax.y[k] * l[1] + ax.z[k] * l[2];
+    const float gone = fabsf(w[0] - d.at[0]) + fabsf(w[1] - d.at[1]) + fabsf(w[2] - d.at[2]);
+    if (!d.looked || gone > 0.7f) {
+      uint32_t material = 0;
+      d.looked = true;
+      for (int k = 0; k < 3; ++k) d.at[k] = w[k];
+      d.known = ground::under(a.handle, game::vec(w[0], w[1], w[2]), d.rule, material);
+    }
+    const dust::Rule &rule = d.rule;
+    const Vector3 foot = game::vec(l[0], l[1], l[2] - r);
+    const float high = dust::camAngle(rule, w[0] - cam.x, w[1] - cam.y, w[2] - cam.z);
+    const dust::Way way = dust::way(bike, right, ahead);
+    if (const Actor::Dust::Fx *f = dustFx(a, d.fx[0], rule.roll, d.known && away < rule.rollRange && dust::on(d.fx[0].fx != 0, ground, rule.rollFrom),
+                                          foot, dust::heading(right, ahead), size)) {
+      nat::fxEvolve(f->fx, nat::joaat("width"), width);
+      nat::fxEvolve(f->fx, nat::joaat("groundspeed"), dust::part(ground, rule.rollFrom, rule.rollFull));
+      nat::fxEvolve(f->fx, nat::joaat("wetness"), rain ? 1.f : 0.f);
+      nat::fxEvolve(f->fx, 0xAA03196Eu, way.a);
+      nat::fxEvolve(f->fx, 0x760E1B35u, way.b);
+      nat::fxEvolve(f->fx, nat::joaat("camangle"), high);
+    }
+    // Where the ground has its own burnout smoke that is what a spinning wheel gives.
+    float s[2] = {};
+    if (spin) dust::sliding(right, ahead, spin[i], r, s);
+    const float slip = spin ? sqrtf(s[0] * s[0] + s[1] * s[1]) : 0.f;
+    if (const Actor::Dust::Fx *f = dustFx(a, d.fx[1], rule.slip, d.known && !rule.burn && away < rule.slipRange &&
+                                          dust::on(d.fx[1].fx != 0, slip, fmaxf(1.f, rule.slipFrom)), foot, dust::heading(s[0], s[1]), size)) {
+      nat::fxEvolve(f->fx, nat::joaat("width"), width);
+      nat::fxEvolve(f->fx, nat::joaat("slip"), dust::part(slip, rule.slipFrom, rule.slipFull));
+      nat::fxEvolve(f->fx, nat::joaat("wetness"), rain ? 1.f : 0.f);
+      nat::fxEvolve(f->fx, nat::joaat("speed"), dust::part(ground, rule.speedFrom, rule.speedFull));
+      nat::fxEvolve(f->fx, 0xAA03196Eu, way.a);
+      nat::fxEvolve(f->fx, 0x760E1B35u, way.b);
     }
   }
 }
@@ -1546,6 +1696,7 @@ void deactivate(Stage &st) {
     a.poseSlot = -1;
     a.inVehicle = false;
     noSmoke(a);
+    noDust(a);
     wipeMarks(a);
     if (a.spawned && a.kind == EntityKind::Vehicle && (a.damage & 0x00FFFFFFu) && nat::exists(a.handle))
       nat::vehicleFixed(a.handle); // it may play in the next clip too
@@ -1844,9 +1995,11 @@ void unstage() {
           for (int i = 0; i < kLightGroupCount; ++i) nat::releaseLightGroup(a.handle, kLightGroups[i]);
         if (a.stateSet)
           for (int d = 0; d < 8; ++d) nat::doorShut(a.handle, d, true);
+        if (g_ownDirt >= 0.f) nat::setDirt(a.handle, g_ownDirt);
       }
     }
   }
+  g_ownDirt = -1.f;
   releaseWorn();
   if (g_endless) {
     g_endless = false;
@@ -2132,6 +2285,7 @@ void apply(float t, bool playing) {
     a.shown = present;
     if (!present) {
       noSmoke(a);
+      noDust(a);
       continue;
     }
 
@@ -2232,6 +2386,8 @@ void apply(float t, bool playing) {
       p.y += b.a->vel[1] * beyond;
       p.z += b.a->vel[2] * beyond;
     }
+    const float turned[3] = {lerpAngle(b.a->rot[0], b.b->rot[0], b.k), lerpAngle(b.a->rot[1], b.b->rot[1], b.k),
+                             lerpAngle(b.a->rot[2], b.b->rot[2], b.k)}; // as r, in degrees
     const Actor::Wheels *wa = nullptr, *wb = nullptr;
     float wk = 0.f;
     if (!a.wheel.empty()) {
@@ -2284,10 +2440,12 @@ void apply(float t, bool playing) {
           spin[i] = playing ? lerp(wa->spin[i], wb->spin[i], wk) : 0.f;
         }
         wheels::setEach(a.handle, angle, spin);
+        dustWheels(a, p, turned, v, spin, playing);
         layMarks(a, clip, t);
         smokeWheels(a, spin, sqrtf(v.x * v.x + v.y * v.y), t, playing);
       } else {
         noSmoke(a);
+        dustWheels(a, p, turned, v, nullptr, playing);
         wheels::set(a.handle, lerp(a.travel[f], a.travel[g], k) + beyond * ahead, ahead);
       }
     }

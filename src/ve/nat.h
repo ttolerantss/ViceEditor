@@ -269,6 +269,18 @@ inline int fxOnEntity(uint32_t pack, uint32_t fx, Entity e, const Vector3 &offse
 inline bool fxExists(int fx) { return vh::invoke<BOOL>(0x9E1770D5622A500Aull, fx) != 0; }
 inline void fxStop(int fx) { vh::invoke<void>(0xF774ECC4DD68F0C5ull, fx, FALSE); }
 inline void fxEvolve(int fx, uint32_t evo, float v) { vh::invoke<void>(0x4F05327FC98B0C76ull, fx, evo, v, FALSE); }
+// Where it sits and faces on what it was started on.
+inline void fxOffsets(int fx, const Vector3 &offset, const Vector3 &turn) { vh::invoke<void>(0x36B017C42C5B56A0ull, fx, offset, turn); }
+// The ground right below a point, and its material (a name's hash). False: none.
+inline bool groundMaterial(const Vector3 &at, float &z, uint32_t &material) {
+  alignas(16) uint64_t gz[2] = {}, mat[2] = {}, flags[2] = {};
+  if (!vh::invoke<BOOL>(0x004F7197441A49C1ull, at, 1, 0, reinterpret_cast<uint64_t>(gz), reinterpret_cast<uint64_t>(mat),
+                        reinterpret_cast<uint64_t>(flags)))
+    return false;
+  memcpy(&z, gz, 4);
+  memcpy(&material, mat, 4);
+  return true;
+}
 // Tyre marks: the game's script trail uses decal 0x1DFEF7EF of its wheel effects
 // (data/effects/vfxwheelinfo). One trail at a time; points 0.1 to 10 m apart.
 inline void skidStart(float width) { vh::invoke<void>(0x08FF8E6019BAF963ull, width); }
