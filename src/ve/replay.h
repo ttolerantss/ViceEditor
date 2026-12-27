@@ -32,7 +32,9 @@ bool stage(const std::vector<const Clip *> &clips, void (*progress)(float));
 void unstage();          // delete stand-ins, give the player (and their car) back
 bool staged();
 int count();             // staged clips
-void select(int index);  // make a clip the active one (instant, unless the game took actors away: those are made again)
+// Make a clip the active one: at once, unless the game took actors away; those are
+// made again, with progress as for stage().
+void select(int index, void (*progress)(float) = nullptr);
 // Stage more clips after the ones there, which stay as they are. False, with
 // nothing changed, when too few stand-ins are left for a fair share: stage them
 // all again then. No clip is active afterwards: select one.

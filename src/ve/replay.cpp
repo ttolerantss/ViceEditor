@@ -1,5 +1,7 @@
 // ViceEditor - re-staging a project's clips (see replay.h).
 #include "replay.h"
+#include "../input.h"
+#include "actions.h"
 #include "animals.h"
 #include "nat.h"
 #include "paths.h"
@@ -399,6 +401,41 @@ bool taken(const Entity &e) {
   return false;
 }
 
+// People and cars just made: the game takes some away again within seconds. When,
+// and where they were, goes into the log.
+struct Fresh { Entity e; uint64_t model = 0; ULONGLONG made = 0; Vector3 at{}; };
+std::vector<Fresh> g_fresh;
+void watchFresh() {
+  static int s_told = 0;
+  const ULONGLONG now = GetTickCount64();
+  for (size_t i = 0; i < g_fresh.size();) {
+    Fresh &f = g_fresh[i];
+    if (nat::exists(f.e)) {
+      f.at = nat::coords(f.e);
+      if (now - f.made < 60000) { ++i; continue; }
+    } else if (s_told++ < 40) {
+      const Vector3 p = nat::coords(game::playerPed());
+      game::log("replay: model %llX was gone %.1f s after it was made, %.0f m from the player, at %.1f %.1f %.1f",
+                (unsigned long long)f.model, float(now - f.made) / 1000.f, hypotf(f.at.x - p.x, f.at.y - p.y), f.at.x, f.at.y, f.at.z);
+    }
+    g_fresh.erase(g_fresh.begin() + ptrdiff_t(i));
+  }
+}
+
+// One frame while clips load. The editor's own loop stands still then, so what it
+// does every frame to keep the game from the player is done here: without it the
+// block on the keys lapsed after half a second, and the player walked, shot and
+// opened the pause menu until the clip was there.
+void idle() {
+  input::keepAlive();
+  actions::blockThisFrame();
+  if (nat::playerControlOn()) nat::playerControl(false);
+  nat::densityThisFrame(0.f, 0.f);
+  watchFresh();
+  scriptWait(0);
+  input::keepAlive(); // that frame may have been a long one
+}
+
 // Spawning ----------------------------------------------------------------
 
 // Where stand-ins are made: beside the player, never at their recorded spot.
@@ -424,19 +461,28 @@ ULONGLONG g_stageBy = 0; // passers-by and traffic only until then
 Vector3 spawnPointNearPlayer() {
   Entity player = game::playerPed();
   Vector3 p = nat::coords(player);
-  float a = float(g_spawnSeq++ % 8) * 0.785398f; // round the player, 8 spots
+  float a = float(g_spawnSeq++ * 3 % 8) * 0.785398f; // round the player, 8 spots, the next one well away from the last
   return game::vec(p.x + cosf(a) * 7.f, p.y + sinf(a) * 7.f, p.z + 0.5f);
 }
 
+void askModel(uint64_t model) { vh::invoke<void>(0x9DB903CF05D701C5ull, model, FALSE); } // REQUEST_MODEL
+bool modelLoaded(uint64_t model) { return vh::invoke<bool>(0x622A2E49ED7C4747ull, model); } // HAS_MODEL_LOADED
 bool loadModel(uint64_t model) {
   ULONGLONG until = GetTickCount64() + 5000;
-  vh::invoke<void>(0x9DB903CF05D701C5ull, model, FALSE); // REQUEST_MODEL
-  while (!vh::invoke<bool>(0x622A2E49ED7C4747ull, model)) { // HAS_MODEL_LOADED
+  askModel(model);
+  while (!modelLoaded(model)) {
     if (GetTickCount64() > until) return false;
-    scriptWait(0);
-    vh::invoke<void>(0x9DB903CF05D701C5ull, model, FALSE);
+    idle();
+    askModel(model);
   }
   return true;
+}
+
+// Ours before it is moved: elsewhere, the game may take it for one of its own.
+void keepNew(Entity e, uint64_t model, const Vector3 &target) {
+  nat::missionEntity(e);
+  nat::setCoords(e, target);
+  g_fresh.push_back({e, model, GetTickCount64(), target});
 }
 
 // VISE::_CREATE_PED queues a ped with no handle; find it next to the spot by model.
@@ -452,13 +498,13 @@ bool spawnStandInPed(uint64_t model, const Vector3 &target, float headingDeg, En
     int r = vh::invoke<int>(nat::kViseCreatePed, model, pos, headingDeg * game::kDeg2Rad);
     if (r == 1) break;
     if (r < 0 || GetTickCount64() > until) return false;
-    scriptWait(0);
+    idle();
   }
   // Found among the peds near the player (who stands at the clip's start
   // while staging): the nearest one of this model that isn't an actor yet.
   until = GetTickCount64() + 5000;
   while (GetTickCount64() < until) {
-    scriptWait(0);
+    idle();
     float best = 6.0f;
     for (const Entity &p : nat::nearbyPeds(game::playerPed())) {
       if (nat::model(p) != model || taken(p) || std::find(before.begin(), before.end(), p) != before.end()) continue;
@@ -470,7 +516,7 @@ bool spawnStandInPed(uint64_t model, const Vector3 &target, float headingDeg, En
       }
     }
     if (out->valid()) {
-      nat::setCoords(*out, target);
+      keepNew(*out, model, target);
       return true;
     }
   }
@@ -496,11 +542,11 @@ bool spawnStandInVehicle(uint64_t model, const Vector3 &target, float headingDeg
     int r = vh::invoke<int>(nat::kViseCreateVehicle, model, pos, heading);
     if (r == 1) break;
     if (r < 0 || GetTickCount64() > until) return false;
-    scriptWait(0);
+    idle();
   }
   until = GetTickCount64() + 5000;
   while (GetTickCount64() < until) {
-    scriptWait(0);
+    idle();
     float best = 8.0f;
     for (const Entity &v : nat::nearbyVehicles(game::playerPed(), 128)) {
       if (nat::model(v) != model || v == g_playerVehicle || taken(v) || std::find(before.begin(), before.end(), v) != before.end())
@@ -513,7 +559,7 @@ bool spawnStandInVehicle(uint64_t model, const Vector3 &target, float headingDeg
       }
     }
     if (out->valid()) {
-      nat::setCoords(*out, target);
+      keepNew(*out, model, target);
       return true;
     }
   }
@@ -772,7 +818,7 @@ void checkParts(const Clip &clip, Stage &st) {
     if (pass == 0) firstTry = again.size();
     left.swap(again);
     if (!left.empty())
-      for (int i = 0; i < 10; ++i) scriptWait(0);
+      for (int i = 0; i < 10; ++i) idle();
   }
   game::log("replay: parts checked on %d stand-in cars: %zu needed another go, %zu still lack some", cars, firstTry, left.size());
   for (const Actor *a : left)
@@ -856,12 +902,17 @@ void dressStandIns(const Clip &clip, Stage &st) {
 
   for (Dress &d : q)
     if (d.look->outfit) d.modelReq = nat::requestModelOutfit(d.model, d.look->outfit);
-  for (int i = 0; i < 120; ++i) {
+  // Whoever the game took away meanwhile isn't waited for: their clothes never
+  // went on, and every clip took the longest wait there is. Frames alone don't
+  // count it either: at 15 a second, 180 of them are 12 seconds.
+  ULONGLONG since = GetTickCount64();
+  auto enough = [&](int frames, ULONGLONG ms) { return frames >= 30 && GetTickCount64() - since > ms; };
+  for (int i = 0; i < 120 && !enough(i, 2000); ++i) {
     bool all = true;
     for (Dress &d : q)
-      if (d.modelReq.valid() && !nat::outfitRequestLoaded(d.modelReq)) all = false;
+      if (d.modelReq.valid() && nat::exists(d.ped) && !nat::outfitRequestLoaded(d.modelReq)) all = false;
     if (all) break;
-    scriptWait(0);
+    idle();
   }
 
   int itemsAll = 0, itemsTaken = 0;
@@ -886,9 +937,11 @@ void dressStandIns(const Clip &clip, Stage &st) {
     }
   }
   // Refused: clothes the game hasn't loaded (yet).
-  for (int i = 0; i < 60; ++i) {
+  since = GetTickCount64();
+  for (int i = 0; i < 60 && !enough(i, 1000); ++i) {
     bool waiting = false;
     for (Dress &d : q) {
+      if (!nat::exists(d.ped)) continue;
       std::vector<uint64_t> still;
       for (uint64_t pair : d.refused)
         if (nat::insertOutfitItem(d.coll, pair)) ++d.inserted;
@@ -897,7 +950,7 @@ void dressStandIns(const Clip &clip, Stage &st) {
       waiting |= !d.refused.empty();
     }
     if (!waiting) break;
-    scriptWait(0);
+    idle();
   }
   int kept = 0;
   for (Dress &d : q) {
@@ -915,13 +968,14 @@ void dressStandIns(const Clip &clip, Stage &st) {
     }
     if (!d.inserted || !nat::loadOutfitCollection(d.coll)) d.inserted = 0;
   }
-  scriptWait(0);
-  for (int i = 0; i < 180; ++i) {
+  idle();
+  since = GetTickCount64();
+  for (int i = 0; i < 180 && !enough(i, 3000); ++i) {
     bool all = true;
     for (Dress &d : q) {
-      if (!d.inserted || d.applied) continue;
+      if (!d.inserted || d.applied || !nat::exists(d.ped)) continue;
       if (!d.req.valid()) d.req = nat::collectionLookRequest(d.coll);
-      if (d.req.valid() && nat::outfitRequestLoaded(d.req) && nat::exists(d.ped)) {
+      if (d.req.valid() && nat::outfitRequestLoaded(d.req)) {
         d.applied = nat::applyLookToPed(d.ped, d.req);
         if (!d.applied) d.inserted = 0; // refused: do not wait on it
       } else {
@@ -929,12 +983,13 @@ void dressStandIns(const Clip &clip, Stage &st) {
       }
     }
     if (all) break;
-    scriptWait(0);
+    idle();
   }
 
-  int dressed = 0;
+  int dressed = 0, gone = 0;
   for (Dress &d : q) {
     dressed += d.applied;
+    gone += !nat::exists(d.ped);
     Worn w; // held until unstage (releaseWorn)
     w.ped = d.ped;
     w.coll = d.coll;
@@ -943,11 +998,11 @@ void dressStandIns(const Clip &clip, Stage &st) {
     w.pieces = d.look->items.size();
     g_worn.push_back(w);
   }
-  game::log("replay: dressed %d of %zu stand-in peds as recorded (%d of %d clothing items taken)", dressed, q.size(),
-            itemsTaken, itemsAll);
+  game::log("replay: dressed %d of %zu stand-in peds as recorded (%d of %d clothing items taken; %d of them gone by now)", dressed, q.size(),
+            itemsTaken, itemsAll, gone);
   if (kept) game::log("replay: %d people keep the clothes they came with (the game hasn't loaded the recorded ones)", kept);
   // What is really on them: the item list says yes either way.
-  for (int i = 0; i < 15; ++i) scriptWait(0);
+  for (int i = 0; dressed && i < 15; ++i) idle();
   int bare = 0;
   std::string text;
   for (const Dress &d : q) {
@@ -1158,7 +1213,7 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
   Vector3 origin = game::vec(clip.header.origin[0], clip.header.origin[1], clip.header.origin[2]);
   if (nat::inAnyVehicle(player)) {
     nat::warpOut(player);
-    scriptWait(0);
+    idle();
   }
   nat::focusAt(origin);
   nat::setCoords(player, origin);
@@ -1166,13 +1221,15 @@ void stageOne(Stage &st, void (*progress)(float), float p0, float p1) {
   // the player fell 150 m through the map (the camera then started down there).
   nat::freeze(player, true);
   g_playerMoved = true;
-  for (int i = 0; i < 30; ++i) scriptWait(0); // about half a second of streaming
+  for (int i = 0; i < 30; ++i) idle(); // about half a second of streaming
 
   bool playerUsed = false;
   size_t n = clip.entities.size();
   std::vector<Entity> reuse = reusable(st);
   std::vector<bool> chosen = chooseStandIns(clip, reuse);
   int again = 0;
+  for (const ClipEntity &ce : clip.entities) // all at once: they load together
+    if (chosen[ce.id] && !reuse[ce.id].valid() && !badModel(ce.model)) askModel(ce.model);
   // Vehicles first: peds may be seated in them.
   for (int pass = 0; pass < 2; ++pass)
     for (size_t i = 0; i < n; ++i) {
@@ -1334,7 +1391,7 @@ void leaveCars() {
     if (waited == 20) // placing someone takes them out of the seat
       for (const Entity &p : people)
         if (nat::inAnyVehicle(p)) nat::setCoords(p, nat::coords(p));
-    scriptWait(0);
+    idle();
     left = inside();
   }
   game::log("replay: %zu people out of their cars after %d ticks, %d still inside", people.size(), waited, left);
@@ -1342,39 +1399,120 @@ void leaveCars() {
 
 // Actors the game took away while their clip waited (it can be kilometres off):
 // made again, or the clip plays without them.
-void remakeMissing(Stage &st) {
+// A few at a time: one by one, each waits several frames for its model and to show up.
+void remakeMissing(Stage &st, void (*progress)(float)) {
   if (!st.clip) return;
   const Clip &clip = *st.clip;
-  Entity player = game::playerPed();
-  Stage made;
-  made.clip = &clip;
+  const Entity player = game::playerPed();
+  struct Job {
+    size_t actor;
+    uint64_t model;
+    Vector3 to, spot;
+    float heading;
+    bool car;
+    int step = 0; // 0 its model loads, 1 it is asked for, 2 it is looked for, 3 done
+    ULONGLONG until = 0;
+    std::vector<Entity> before; // those already here are the game's own
+  };
+  std::vector<Job> jobs;
   int missing = 0;
-  const ULONGLONG until = GetTickCount64() + 10000;
   for (int pass = 0; pass < 2; ++pass) // cars first: people may sit in them
-    for (Actor &a : st.actors) {
+    for (size_t i = 0; i < st.actors.size(); ++i) {
+      const Actor &a = st.actors[i];
       if ((a.kind == EntityKind::Vehicle) != (pass == 0) || a.lost || a.handle == player || nat::exists(a.handle)) continue;
       if (a.id >= clip.entities.size()) continue;
       ++missing;
-      if (GetTickCount64() > until) continue;
-      nat::timeScale(1.0f); // nothing appears while the world is held still
       const ClipEntity &ce = clip.entities[a.id];
       const Sample *first = nullptr;
       for (uint32_t f = ce.firstFrame; f < clip.frames.size() && !first; ++f) first = find(clip.frames[f], ce.id);
       if (!first) continue;
-      Vector3 to = game::vec(first->pos[0], first->pos[1], first->pos[2]);
+      Job j;
+      j.actor = i;
+      j.model = ce.model;
+      j.to = game::vec(first->pos[0], first->pos[1], first->pos[2]);
+      j.heading = first->rot[2];
+      j.car = pass == 0;
+      jobs.push_back(std::move(j));
+    }
+  if (!missing) return;
+  const ULONGLONG from = GetTickCount64();
+  nat::timeScale(1.0f); // nothing appears while the world is held still
+  if (progress) progress(0.f);
+  for (const Job &j : jobs)
+    if (!badModel(j.model)) askModel(j.model);
+  Stage made;
+  made.clip = &clip;
+  const size_t most = size_t(std::clamp(paths::iniInt("SpawnTogether", 4), 1, 6));
+  size_t done = 0, next = 0;
+  std::vector<size_t> now;
+  auto finish = [&](Job &j, bool ok) {
+    j.step = 3;
+    ++done;
+    if (!ok) st.actors[j.actor].lost = true; // don't wait for it every time the clip is opened
+  };
+  while (done < jobs.size()) {
+    now.erase(std::remove_if(now.begin(), now.end(), [&](size_t i) { return jobs[i].step == 3; }), now.end());
+    while (next < jobs.size() && now.size() < (jobs[next].car ? std::min<size_t>(most, 3) : most)) {
+      if (!jobs[next].car && !now.empty() && jobs[now.front()].car) break; // the cars first
+      if (GetTickCount64() - from > 10000) { // enough waited: the rest the next time this clip comes on
+        done += jobs.size() - next;
+        next = jobs.size();
+        break;
+      }
+      jobs[next].until = GetTickCount64() + 5000;
+      now.push_back(next++);
+    }
+    for (size_t i : now) {
+      Job &j = jobs[i];
+      const ULONGLONG t = GetTickCount64();
+      if (j.step == 0) {
+        if (badModel(j.model)) { finish(j, false); continue; }
+        if (!modelLoaded(j.model)) {
+          if (t > j.until) finish(j, giveUp(j.model, "didn't load"));
+          else askModel(j.model);
+          continue;
+        }
+        j.step = 1;
+        j.spot = spawnPointNearPlayer();
+        j.until = t + 3000;
+      }
+      if (j.step == 1) {
+        j.before = j.car ? nat::nearbyVehicles(player, 128) : nat::nearbyPeds(player);
+        const int r = j.car ? vh::invoke<int>(nat::kViseCreateVehicle, j.model, j.spot, game::rotToGame(0.f, 0.f, j.heading).z)
+                            : vh::invoke<int>(nat::kViseCreatePed, j.model, j.spot, j.heading * game::kDeg2Rad);
+        if (r == 1) {
+          j.step = 2;
+          j.until = t + 3000;
+        } else if (r < 0 || t > j.until) {
+          finish(j, false);
+        }
+        continue; // it shows up on a later frame
+      }
       Entity e;
-      bool car = a.kind == EntityKind::Vehicle;
-      if (!(car ? spawnStandInVehicle(ce.model, to, first->rot[2], &e) : spawnStandInPed(ce.model, to, first->rot[2], &e))) {
-        a.lost = true; // don't wait for it every time the clip is opened
+      float best = j.car ? 8.f : 6.f;
+      for (const Entity &o : j.car ? nat::nearbyVehicles(player, 128) : nat::nearbyPeds(player)) {
+        if (nat::model(o) != j.model || o == g_playerVehicle || taken(o) || std::find(j.before.begin(), j.before.end(), o) != j.before.end())
+          continue;
+        const Vector3 q = nat::coords(o);
+        const float d = sqrtf((q.x - j.spot.x) * (q.x - j.spot.x) + (q.y - j.spot.y) * (q.y - j.spot.y) + (q.z - j.spot.z) * (q.z - j.spot.z));
+        if (d < best) {
+          best = d;
+          e = o;
+        }
+      }
+      if (!e.valid()) {
+        if (t > j.until) finish(j, giveUp(j.model, "never showed up beside the player", false));
         continue;
       }
+      keepNew(e, j.model, j.to);
+      Actor &a = st.actors[j.actor];
       a.handle = e;
       a.spawned = true;
       a.borrowed = a.shared = false;
       a.engineAt = 0;
       a.engineSet = 0;
-      if (car && ce.id < clip.mods.size()) fitRecordedParts(e, clip.mods[ce.id]);
-      makeActor(e, !car);
+      if (j.car && a.id < clip.mods.size()) fitRecordedParts(e, clip.mods[a.id]);
+      makeActor(e, !j.car);
       nat::visible(e, false);
       Actor m; // what dressing and the parts check look at
       m.id = a.id;
@@ -1382,14 +1520,21 @@ void remakeMissing(Stage &st) {
       m.handle = e;
       m.spawned = true;
       made.actors.push_back(std::move(m));
+      finish(j, true);
     }
-  if (!missing) return;
-  size_t n = made.actors.size();
+    if (progress) progress(0.8f * float(done) / float(jobs.size()));
+    if (done < jobs.size()) idle();
+  }
+  const size_t n = made.actors.size();
+  const float spawned = float(GetTickCount64() - from) / 1000.f;
   if (n) {
+    if (progress) progress(0.85f);
     dressStandIns(clip, made);
     checkParts(clip, made);
   }
-  game::log("replay: %s had lost %d actors to the game; %zu made again", clip.name.c_str(), missing, n);
+  if (progress) progress(1.f);
+  game::log("replay: %s had lost %d actors to the game; %zu made again in %.1f s (%.1f s to dress them)", clip.name.c_str(), missing, n,
+            float(GetTickCount64() - from) / 1000.f, float(GetTickCount64() - from) / 1000.f - spawned);
 }
 
 void deactivate(Stage &st) {
@@ -1680,6 +1825,7 @@ bool add(const std::vector<const Clip *> &clips, void (*progress)(float)) {
 }
 
 void unstage() {
+  g_fresh.clear();
   g_badModels.clear();
   g_noShows.clear();
   leaveCars();
@@ -1750,7 +1896,7 @@ void unstage() {
   if (nat::exists(player)) playervis::show(player); // last, after every seat and place is settled
   if (nat::exists(g_playerVehicle)) nat::visible(g_playerVehicle, true);
   if (g_playerMoved && nat::exists(player)) {
-    scriptWait(0);
+    idle();
     playervis::logState("given back");
   }
   if (g_playerWeapon && nat::exists(player) && nat::currentWeapon(player) != g_playerWeapon &&
@@ -1828,14 +1974,14 @@ int active() { return g_active; }
 const Clip *clip() { return cur() ? cur()->clip : nullptr; }
 const std::vector<Target> &targets() { return cur() ? cur()->targets : g_noTargets; }
 
-void select(int index) {
+void select(int index, void (*progress)(float)) {
   if (index < 0 || index >= int(g_stages.size()) || index == g_active) return;
   if (Stage *s = cur()) {
     leaveCars();
     deactivate(*s);
   }
   g_active = index;
-  remakeMissing(g_stages[size_t(index)]);
+  remakeMissing(g_stages[size_t(index)], progress);
   activate(g_stages[size_t(index)]);
 }
 
@@ -1900,6 +2046,7 @@ bool targetPose(uint32_t id, float t, Vector3 &pos, float &headingDeg) {
 }
 
 void apply(float t, bool playing) {
+  watchFresh();
   Stage *st = cur();
   if (!st || !st->clip) return;
   const Clip &clip = *st->clip;

@@ -1,5 +1,6 @@
 // ViceEditor - one clip of a project, staged and shown (see session.h).
 #include "session.h"
+#include "../input.h"
 #include "camdrive.h"
 #include "camera.h"
 #include "detail.h"
@@ -77,6 +78,7 @@ std::vector<const Clip *> readMissing(const Project &p) {
   std::vector<const Clip *> list;
   for (const ProjectClip &pc : p.clips) {
     if (slotOf(pc.path) >= 0) continue;
+    input::keepAlive(); // a long recording takes a while to read
     auto c = std::make_unique<Clip>();
     if (!loadClip(pc.path, *c)) {
       game::log("session: can't read %s", pc.path.c_str());
@@ -103,14 +105,14 @@ void clearAreas(const std::vector<const Clip *> &list) {
 }
 
 // Shows a staged clip of the project. False if it couldn't be read.
-bool choose(Project &p, int idx) {
+bool choose(Project &p, int idx, void (*progress)(float)) {
   const int slot = slotOf(p.clips[size_t(idx)].path);
   if (slot < 0 || g_clips[size_t(slot)]->frames.empty()) return false;
   g_project = &p;
   g_index = idx;
   g_id = p.clips[size_t(idx)].id;
   g_clip = g_clips[size_t(slot)].get();
-  replay::select(slot);
+  replay::select(slot, progress);
   applyClockWeather();
   resetFollowers();
   return true;
@@ -129,13 +131,17 @@ bool open(Project &p, int idx, void (*progress)(float)) {
       if (!ready) game::log("session: too few stand-ins left for the added clips; placing all of them again");
     }
     if (ready) {
-      if (choose(p, idx)) return true;
+      if (choose(p, idx, progress)) return true;
       // Back to the clip shown before, if it is still in its place.
-      if (g_index >= int(p.clips.size()) || p.clips[size_t(g_index)].id != g_id || !choose(p, g_index)) close();
+      if (g_index >= int(p.clips.size()) || p.clips[size_t(g_index)].id != g_id || !choose(p, g_index, progress)) close();
       return false;
     }
   }
   close();
+  // The player's ped is an actor: no walking, phone or weapons while it plays,
+  // nor while the clips load.
+  g_hadControl = nat::playerControlOn();
+  nat::playerControl(false);
   g_clips.clear();
   g_paths.clear();
   const std::vector<const Clip *> list = readMissing(p);
@@ -149,9 +155,10 @@ bool open(Project &p, int idx, void (*progress)(float)) {
   if (!ok) {
     g_clips.clear();
     g_paths.clear();
+    if (g_hadControl) nat::playerControl(true);
     return false;
   }
-  choose(p, idx);
+  choose(p, idx, progress);
 
   // The script camera: Simple Camera's free cam (no collision, no range limit).
   g_HidePlayer = false;     // the player is an actor now
@@ -159,9 +166,6 @@ bool open(Project &p, int idx, void (*progress)(float)) {
   g_StreamAroundCamera = true;
   if (!g_FreeCamActive) InitFreeCamera();
   g_camUp = true;
-  // The player's ped is an actor: no walking, phone or weapons while it plays.
-  g_hadControl = nat::playerControlOn();
-  nat::playerControl(false);
   g_open = true;
   return true;
 }
