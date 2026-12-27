@@ -1,5 +1,6 @@
 // ViceEditor - the camera and lights of a clip at a given time (see camtrack.h).
 #include "camtrack.h"
+#include "camera.h"
 #include "basis.h"
 #include "lightpass.h"
 #include "nat.h"
@@ -342,6 +343,30 @@ std::vector<unsigned> g_ownSet; // and which of its values were replaced since (
 const ProjectClip *g_litClip = nullptr;
 std::vector<LightMark> g_marks;
 bool g_lightsOn = false;
+int g_lampWant = -1, g_lampId = -1; // the light to show the lamp of, and the game light that has it
+// The lamp is the game's own, drawn in the world, so it must be off for pictures and exports.
+void lamp(int id) {
+  if (!lightpass::lampReady()) id = -1;
+  if (id == g_lampId) return;
+  if ((id >= 0) != (g_lampId >= 0)) {
+    static int s_told = 0; // what came of it, the first few times
+    static unsigned s_frames = 0;
+    if (id >= 0) s_frames = lightpass::lampFrames();
+    else if (s_told < 5 && ++s_told) game::log("lights: the game drew the lamp in %u frames", lightpass::lampFrames() - s_frames);
+    nat::lightEditing(id >= 0);
+    lightpass::lamp(id >= 0);
+  }
+  nat::lightPicked(id);
+  g_lampId = id;
+}
+// The heading a light's own direction is told from.
+float aimBase(const Light &l, float t, const Pose &cam) {
+  if (!l.aimRides || l.mode == LightMode::World) return 0.f;
+  if (l.mode == LightMode::Camera) return cam.yaw;
+  Vector3 tp;
+  float th = 0;
+  return targetFrame(l.target, t, tp, th) ? th : 0.f;
+}
 bool gameLights() {
   static const bool on = paths::iniInt("EditorLights", 1) == 1 && paths::iniInt("GameLights", 1) == 1;
   return on;
@@ -419,6 +444,7 @@ int lightPresets() {
 
 void clearLights() {
   // Only the lights go; the game keeps their presets, as nothing else was changed.
+  lamp(-1);
   for (int id : g_ids) nat::removeLight(id);
   if (g_inUse && nat::exists(g_litPed)) nat::disableLightsForPed(g_litPed);
   g_marks.clear();
@@ -460,6 +486,7 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
       s_tellIn = 30;
     }
     while (g_ids.size() > want) {
+      if (g_ids.back() == g_lampId) lamp(-1);
       nat::removeLight(g_ids.back());
       g_ids.pop_back();
       g_presetSet.pop_back();
@@ -479,9 +506,9 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
     } else if (l.mode == LightMode::Camera) {
       p = localToWorld(cam.pos, cam.yaw, l.pos);
     }
-    Vector3 d = dirFrom(l.aim[0], l.aim[1]);
+    Vector3 d = dirFrom(l.aim[0], l.aim[1] + aimBase(l, t, cam));
     if (l.aimAtTarget && haveTarget) {
-      float dx = tp.x - p.x, dy = tp.y - p.y, dz = tp.z + 0.6f - p.z;
+      float dx = tp.x - p.x, dy = tp.y - p.y, dz = tp.z - p.z;
       float m = sqrtf(dx * dx + dy * dy + dz * dz);
       if (m > 0.01f) d = game::vec(dx / m, dy / m, dz / m);
     }
@@ -538,6 +565,38 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
                 p.x, p.y, p.z, sqrtf(cx * cx + cy * cy + cz * cz), haveTarget ? distanceTo(l.target, t, p) : -1.f, I, nat::lightFalloffGet(id));
     }
   }
+  if (gameLights()) lamp(g_lampWant >= 0 && size_t(g_lampWant) < g_ids.size() ? g_ids[size_t(g_lampWant)] : -1);
+}
+
+void showLamp(int index) { g_lampWant = index; }
+bool lampShown(int index) { return g_lampId >= 0 && gameLight(size_t(index)) == g_lampId; }
+
+void pointLight(Light &l, float pitch, float yaw, float t, const Pose &cam) {
+  l.aimAtTarget = false;
+  l.aimRides = l.mode != LightMode::World;
+  l.aim[0] = pitch;
+  l.aim[1] = wrap(yaw - aimBase(l, t, cam));
+}
+
+bool flyLight(Light &l, const LightMark &at, const Flight &f, float t, const Pose &cam) {
+  const bool moved = f.forward != 0.f || f.right != 0.f || f.up != 0.f, turned = f.yaw != 0.f || f.pitch != 0.f;
+  if (moved) { // as Photo Studio does: across the ground the way the camera looks, and straight up and down
+    const float y = cam.yaw * game::kDeg2Rad, s = sinf(y), c = cosf(y);
+    moveLight(l, game::vec(at.pos.x - s * f.forward + c * f.right, at.pos.y + c * f.forward + s * f.right, at.pos.z + f.up), t, cam);
+  }
+  if (turned) {
+    const float pitch = asinf(std::clamp(at.dir.z, -1.f, 1.f)) / game::kDeg2Rad, yaw = atan2f(-at.dir.x, at.dir.y) / game::kDeg2Rad;
+    pointLight(l, std::clamp(pitch + f.pitch, -89.f, 89.f), yaw + f.yaw, t, cam);
+  }
+  if (f.roll != 0.f) l.rotation = std::clamp(l.rotation + f.roll, 0.f, 180.f);
+  return moved || turned || f.roll != 0.f;
+}
+
+void setLightMode(Light &l, LightMode mode, const LightMark &at, float t, const Pose &cam) {
+  const bool own = !l.aimAtTarget;
+  l.mode = mode;
+  moveLight(l, at.pos, t, cam);
+  if (own) pointLight(l, asinf(std::clamp(at.dir.z, -1.f, 1.f)) / game::kDeg2Rad, atan2f(-at.dir.x, at.dir.y) / game::kDeg2Rad, t, cam);
 }
 
 const std::vector<LightMark> &lightMarks() { return g_marks; }
@@ -551,30 +610,32 @@ void moveLight(Light &l, const Vector3 &to, float t, const Pose &cam) {
 }
 
 // Photo Studio's Add Light: halfway from the camera to the subject, pointed at it,
-// or a meter ahead of the camera when that isn't in the picture. Its subject is
-// close by. Ours may be a car across the road, so it stays within a few meters of
-// it and reaches past it: 2.5 m of reach from 10 m off lit nothing at all.
+// or a meter ahead of the camera when that isn't in the picture, with 2.5 m of reach.
+// Its subject is close by. Ours may be a car across the road: a light that wouldn't
+// reach it stays within a few meters of it and reaches past it instead.
 void placeLight(Light &l, float t, const Pose &cam) {
+  constexpr float kReach = 2.5f; // Photo Studio's
   Vector3 tp;
   float th = 0, sx = 0, sy = 0;
-  if (targetFrame(l.target, t, tp, th)) {
-    tp.z += 0.6f;
-    const float dx = cam.pos.x - tp.x, dy = cam.pos.y - tp.y, dz = cam.pos.z - tp.z, away = sqrtf(dx * dx + dy * dy + dz * dz);
-    const float off = std::min(away * 0.5f, 4.f), k = away > 0.01f ? off / away : 0.f;
-    const Vector3 at = game::vec(tp.x + dx * k, tp.y + dy * k, tp.z + dz * k);
+  const bool have = targetFrame(l.target, t, tp, th);
+  auto from = [&](const Vector3 &p) {
+    const float dx = p.x - tp.x, dy = p.y - tp.y, dz = p.z - tp.z;
+    return sqrtf(dx * dx + dy * dy + dz * dz);
+  };
+  if (have) {
+    const float away = from(cam.pos), off = std::min(away * 0.5f, 4.f), k = away > 0.01f ? off / away : 0.f;
+    const Vector3 at = game::vec(tp.x + (cam.pos.x - tp.x) * k, tp.y + (cam.pos.y - tp.y) * k, tp.z + (cam.pos.z - tp.z) * k);
     if (off > 0.2f && game::worldToScreen(at, &sx, &sy)) {
       l.aimAtTarget = true;
-      l.softness = std::max(2.5f, ceilf(off * 2.f * 2.f) * 0.5f);
+      l.softness = off <= kReach * 0.8f ? kReach : ceilf(off * 2.f * 2.f) * 0.5f;
       moveLight(l, at, t, cam);
       return;
     }
   }
-  const Vector3 d = dirFrom(cam.pitch, cam.yaw);
-  l.aimAtTarget = false;
-  l.aim[0] = cam.pitch;
-  l.aim[1] = cam.yaw;
-  l.softness = 8.f;
-  moveLight(l, game::vec(cam.pos.x + d.x, cam.pos.y + d.y, cam.pos.z + d.z), t, cam);
+  const Vector3 d = dirFrom(cam.pitch, cam.yaw), at = game::vec(cam.pos.x + d.x, cam.pos.y + d.y, cam.pos.z + d.z);
+  l.softness = have && from(at) <= kReach * 0.8f ? kReach : 8.f;
+  moveLight(l, at, t, cam);
+  pointLight(l, cam.pitch, cam.yaw, t, cam);
 }
 
 float distanceTo(int target, float t, const Vector3 &from) {

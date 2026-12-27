@@ -542,12 +542,53 @@ static void ReadLook(float dt, float &yawDelta, float &pitchDelta) {
 // ============================================================
 //  Per-frame update
 // ============================================================
+// Forward, right and up, together at most 1, and what Fast or Slow makes of it.
+static void ReadMove(float &moveForward, float &moveRight, float &moveUp, float &speedMult) {
+  const input::Pad &pad = input::pad();
+  moveForward = pad.ly, moveRight = pad.lx, moveUp = g_MenuOpen ? 0.0f : pad.rt - pad.lt;
+  if (ve::binds::keyDown(ve::binds::Act::Forward)) moveForward += 1.0f;
+  if (ve::binds::keyDown(ve::binds::Act::Back)) moveForward -= 1.0f;
+  if (ve::binds::keyDown(ve::binds::Act::Right)) moveRight += 1.0f;
+  if (ve::binds::keyDown(ve::binds::Act::Left)) moveRight -= 1.0f;
+  if (g_MenuOpen) { // ViceEditor: the triggers, as in Photo Studio, or Space and Ctrl
+    moveUp += ve::binds::amount(ve::binds::Act::Up) - ve::binds::amount(ve::binds::Act::Down);
+  } else {
+    if (ve::binds::keyDown(ve::binds::Act::Up)) moveUp += 1.0f;
+    if (ve::binds::keyDown(ve::binds::Act::Down)) moveUp -= 1.0f;
+  }
+  speedMult = 1.0f;
+  if (ve::binds::keyDown(ve::binds::Act::Fast)) speedMult = 3.0f;
+  else if (ve::binds::keyDown(ve::binds::Act::Slow)) speedMult = 0.25f;
+  float moveLen = sqrtf(moveForward * moveForward + moveRight * moveRight + moveUp * moveUp);
+  if (moveLen > 1.0f) { moveForward /= moveLen; moveRight /= moveLen; moveUp /= moveLen; }
+}
+
+static void WheelSpeed() {
+  int wheel = input::mouseWheel();
+  if (wheel) g_CamSpeed = std::max(g_MenuOpen ? 0.01f : 0.1f, std::min(20.0f, g_CamSpeed * powf(1.15f, float(wheel))));
+}
+
 // The camera flies on real time: game time when the world runs at speed
 // (matches the frames shown), wall time in slow motion / frozen.
 static float FrameDt() {
   float dt = WorldTimeScaleEffective() < 0.999f ? game::tickWallDt() : game::tickDt();
   if (dt > 0.1f) dt = 0.1f;
   return dt < 0.0f ? 0.0f : dt;
+}
+
+Flight FreeCam_ReadFlight() {
+  Flight f;
+  const float dt = FrameDt();
+  WheelSpeed();
+  ReadLook(dt, f.yaw, f.pitch);
+  f.roll = 45.0f * dt * g_RollSpeed * (ve::binds::amount(ve::binds::Act::RollRight) - ve::binds::amount(ve::binds::Act::RollLeft));
+  float forward, right, up, mult;
+  ReadMove(forward, right, up, mult);
+  const float speed = g_CamSpeed * mult * dt * 40.0f;
+  f.forward = forward * speed;
+  f.right = right * speed;
+  f.up = up * speed;
+  return f;
 }
 
 void UpdateFreeCamera() {
@@ -702,26 +743,11 @@ void UpdateFreeCamera() {
       }
       g_CamFOV = std::max(5.0f, std::min(130.0f, g_CamFOV));
     }
-    int wheel = input::mouseWheel();
-    if (wheel) g_CamSpeed = std::max(g_MenuOpen ? 0.01f : 0.1f, std::min(20.0f, g_CamSpeed * powf(1.15f, float(wheel))));
+    WheelSpeed();
 
     // ---- Translation ----
-    float moveForward = pad.ly, moveRight = pad.lx, moveUp = g_MenuOpen ? 0.0f : pad.rt - pad.lt;
-    if (ve::binds::keyDown(ve::binds::Act::Forward)) moveForward += 1.0f;
-    if (ve::binds::keyDown(ve::binds::Act::Back)) moveForward -= 1.0f;
-    if (ve::binds::keyDown(ve::binds::Act::Right)) moveRight += 1.0f;
-    if (ve::binds::keyDown(ve::binds::Act::Left)) moveRight -= 1.0f;
-    if (g_MenuOpen) { // ViceEditor: the triggers, as in Photo Studio, or Space and Ctrl
-      moveUp += ve::binds::amount(ve::binds::Act::Up) - ve::binds::amount(ve::binds::Act::Down);
-    } else {
-      if (ve::binds::keyDown(ve::binds::Act::Up)) moveUp += 1.0f;
-      if (ve::binds::keyDown(ve::binds::Act::Down)) moveUp -= 1.0f;
-    }
-    float speedMult = 1.0f;
-    if (ve::binds::keyDown(ve::binds::Act::Fast)) speedMult = 3.0f;
-    else if (ve::binds::keyDown(ve::binds::Act::Slow)) speedMult = 0.25f;
-    float moveLen = sqrtf(moveForward * moveForward + moveRight * moveRight + moveUp * moveUp);
-    if (moveLen > 1.0f) { moveForward /= moveLen; moveRight /= moveLen; moveUp /= moveLen; }
+    float moveForward, moveRight, moveUp, speedMult;
+    ReadMove(moveForward, moveRight, moveUp, speedMult);
 
     float fwdX, fwdY, fwdZ, rightX, rightY, rightZ, upX, upY, upZ;
     if (g_RotationEngine) {

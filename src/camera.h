@@ -76,6 +76,10 @@ extern bool g_SequencePlaybackActive;
 void InitFreeCamera();
 void DestroyFreeCamera();
 void UpdateFreeCamera();
+// What the camera's keys, sticks, triggers and mouse ask for this frame, for moving
+// something else with them (ViceEditor's lights). Metres and degrees.
+struct Flight { float forward = 0, right = 0, up = 0, yaw = 0, pitch = 0, roll = 0; };
+Flight FreeCam_ReadFlight();
 bool FreeCam_HasCamera();
 void SnapCameraToPlayer();
 void LevelCameraHorizon();

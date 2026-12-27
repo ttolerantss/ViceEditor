@@ -16,6 +16,8 @@
 
 #include <vector>
 
+struct Flight; // camera.h
+
 namespace ve::camtrack {
 
 struct Pose {
@@ -49,6 +51,16 @@ const std::vector<LightMark> &lightMarks();
 void placeLight(Light &l, float t, const Pose &cam);
 // Puts a light at a place in the world, whatever it moves with.
 void moveLight(Light &l, const Vector3 &to, float t, const Pose &cam);
+// Points a light by hand, off its target. The direction turns with whatever the light moves with.
+void pointLight(Light &l, float pitch, float yaw, float t, const Pose &cam);
+// Flies a light as the camera is flown, from where it is now. False when nothing was asked for.
+bool flyLight(Light &l, const LightMark &at, const Flight &f, float t, const Pose &cam);
+// Another mode, with the light staying where it is and pointing the same way.
+void setLightMode(Light &l, LightMode mode, const LightMark &at, float t, const Pose &cam);
+// The lamp Photo Studio shows in the world where a light is, for one light of the clip
+// (-1 none). Drawn by the game, so off for pictures and exports. It takes effect in drawLights.
+void showLamp(int index);
+bool lampShown(int index);
 // Remove the game lights (closing the project).
 void clearLights();
 // Number of the game's light presets (0 with GameLights=0 or while they load, -1 when they can't be used).

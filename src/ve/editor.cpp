@@ -151,6 +151,7 @@ bool g_hideUi = false;
 float g_hideUiAt = -10.f;
 bool g_hidePlayer = false; // the player's character left out of the shot
 bool g_autoFocus = false;
+bool g_moveLight = false;  // Move Light: the same controls move the chosen light, the camera stays
 bool g_editCam = false;    // Edit Camera: the mouse, keys and sticks fly the camera; off, the mouse is a pointer
 int g_light = 0;
 CamMode g_newMode = CamMode::Free;
@@ -886,7 +887,7 @@ void placeNear(int target) {
 bool stageClip(int index) {
   logfile::doing("placing a clip");
   g_playing = false;
-  g_editCam = false;
+  g_editCam = g_moveLight = false;
   g_loadingName = g_project.clips[size_t(index)].name;
   if (!session::open(g_project, index, progressLoading)) {
     say("That clip couldn't be placed (missing file or models).");
@@ -1025,9 +1026,11 @@ void undo(bool redo) {
   say(redo ? "Redone." : "Undone.", 1.5f);
 }
 
+void setMoveLight(bool on);
 void setEditCamera(bool on) {
   if (on == g_editCam) return;
   if (on) {
+    setMoveLight(false);
     saveUndo(""); // so undo can bring this view back
     g_editStep = g_undo.size();
     g_playing = false;
@@ -1042,6 +1045,37 @@ void setEditCamera(bool on) {
     if (!still) say("Camera held here. Add a keyframe to keep this view.", 3.f);
   }
   g_editCam = on;
+}
+
+const camtrack::LightMark *lightMark(int i) {
+  for (const camtrack::LightMark &m : camtrack::lightMarks())
+    if (m.index == i) return &m;
+  return nullptr;
+}
+
+void setMoveLight(bool on) {
+  if (on == g_moveLight) return;
+  ProjectClip *pc = session::pclip();
+  const bool have = pc && g_light >= 0 && g_light < int(pc->lights.size());
+  if (on) {
+    if (!have) { say("Add a light first, on the Lighting tab."); return; }
+    setEditCamera(false);
+    saveUndo("");
+    g_editStep = g_undo.size();
+    g_playing = false;
+    say(padConnected() ? "Moving the light. B when done."
+                       : trf("Moving the light. {key} or Esc when done.", {{"key", keyOf(Act::MoveLight)}}), 4.f);
+  } else if (have && !g_undo.empty() && g_undo.size() == g_editStep) { // never moved: nothing to undo
+    const Step &was = g_undo.back();
+    if (was.index == session::index() && was.index < int(was.clips.size()) && was.clips[size_t(was.index)].lights.size() == pc->lights.size()) {
+      const Light &a = was.clips[size_t(was.index)].lights[size_t(g_light)], &b = pc->lights[size_t(g_light)];
+      if (a.pos[0] == b.pos[0] && a.pos[1] == b.pos[1] && a.pos[2] == b.pos[2] && a.aim[0] == b.aim[0] && a.aim[1] == b.aim[1] &&
+          a.rotation == b.rotation && a.aimAtTarget == b.aimAtTarget && a.level == b.level && a.on == b.on)
+        g_undo.pop_back();
+    }
+  }
+  g_moveLight = on;
+  if (g_tab == 2 && g_row > 0) g_row += on ? 1 : -1; // its Speed row comes and goes above the others
 }
 
 void openProject(Project p) {
@@ -1556,6 +1590,21 @@ std::vector<Row> rowsFor(int tab) {
       rows.push_back(r);
       break;
     }
+    if (!pc->lights.empty()) { // first, so A on a controller turns it on and off
+      Row r;
+      r.label = "Move Light";
+      r.desc = trf("On: move the light, with the camera's controls. The camera stays where it is. ({key})", {{"key", keyOf(Act::MoveLight)}});
+      r.value = [] { return std::string(g_moveLight ? "On" : "Off"); };
+      r.toggle = [] { return g_moveLight; };
+      r.adjust = [](int) { setMoveLight(!g_moveLight); };
+      r.activate = [] { setMoveLight(!g_moveLight); };
+      r.noUndo = true;
+      rows.push_back(r);
+      if (g_moveLight) {
+        rows.push_back(sliderRow("Speed", "The movement speed of the camera.", &g_CamSpeed, 0.01f, 2.f, 0.01f, [] { return pct(g_CamSpeed); }));
+        rows.back().noUndo = true;
+      }
+    }
     if (pc->lights.size() < 5) {
       Row r;
       r.label = "Add Light";
@@ -1770,7 +1819,11 @@ std::vector<Row> rowsFor(int tab) {
       r.label = "Mode";
       r.desc = "Fixed: stays in the world. Track Target: moves with the target. Camera: moves with the camera.";
       r.value = [&l] { return std::string(lightModeName(l.mode)); };
-      r.adjust = [&l](int d) { l.mode = LightMode((int(l.mode) + d + int(LightMode::Count)) % int(LightMode::Count)); };
+      r.adjust = [&l](int d) {
+        const LightMode to = LightMode((int(l.mode) + d + int(LightMode::Count)) % int(LightMode::Count));
+        if (const camtrack::LightMark *m = lightMark(g_light)) camtrack::setLightMode(l, to, *m, g_t, viewNow());
+        else l.mode = to;
+      };
       rows.push_back(r);
     }
     {
@@ -1781,17 +1834,15 @@ std::vector<Row> rowsFor(int tab) {
       r.adjust = [&l](int d) { l.target = cycleTarget(l.target, d); };
       rows.push_back(r);
     }
-    rows.push_back(toggleRow("Aim at Target", "Keep the light pointed at its target. Off: it keeps the direction it had when snapped to the camera.", &l.aimAtTarget));
+    rows.push_back(toggleRow("Aim at Target", "Keep the light pointed at its target. Off: it keeps the direction you give it.", &l.aimAtTarget));
     {
       Row r;
       r.label = "Snap to Camera";
       r.desc = "Move the light to where the camera is.";
       r.activate = [&l] {
         const camtrack::Pose c = viewNow();
-        l.aim[0] = c.pitch; // the light faces where the camera looks
-        l.aim[1] = c.yaw;
-        if (l.mode == LightMode::Camera) { l.pos[0] = 0; l.pos[1] = 0.5f; l.pos[2] = 0; return; }
         camtrack::moveLight(l, c.pos, g_t, c);
+        camtrack::pointLight(l, c.pitch, c.yaw, g_t, c); // it faces where the camera looks
       };
       rows.push_back(r);
     }
@@ -2157,6 +2208,11 @@ void drawLightMarks() {
     x *= W();
     y *= H();
     const bool here = m.index == g_light;
+    if (camtrack::lampShown(m.index)) { // the game draws its lamp there: only which one it is, beside it
+      rect(x + 26.f, y - 40.f, 26.f, 26.f, withAlpha(col::Ink, 0.75f), 13.f);
+      text(std::to_string(m.index + 1), x + 39.f, y - 37.f, Font::Bold, 18.f, col::Accent, Center);
+      continue;
+    }
     const uint32_t c = withAlpha(here ? col::Accent : col::Text, m.on ? 1.f : 0.45f), ink = withAlpha(col::Ink, 0.75f);
     const float r = here ? 15.f : 11.f;
     float ex = 0, ey = 0;
@@ -2548,7 +2604,7 @@ void drawFades() {
     const float w = H() * d.shape;
     image(d.file, d.stamp, (W() - w) * 0.5f, 0.f, w, H(), o);
   }
-  if (g_editCam) return; // the shot in full while it is framed
+  if (g_editCam || g_moveLight) return; // the shot in full while it is framed
   float in = 0, out = 0;
   fadesOf(i, in, out);
   const float gain = film::fadeGain(at, warp.length(), in, out);
@@ -2680,6 +2736,7 @@ bool fetchMissingRadio(std::string &why) {
 }
 
 void doExport() {
+  camtrack::showLamp(-1); // never in the video
   thumbs::drop(); // the export grabs frames of its own
   dropDissolve();
   std::string path;
@@ -2733,7 +2790,7 @@ void drawPanel(const std::vector<Row> &rows) {
   panel(px, py, pw, ph);
   // Tabs: L1 [..] R1, the strip squeezed to fit between the two glyphs.
   float tx = px + 20.f;
-  const bool tabKeys = !g_editCam; // they roll the camera then
+  const bool tabKeys = !g_editCam && !g_moveLight; // they roll the camera then
   tx += (tabKeys ? glyph(tx, py + 18.f, g(Act::PrevTab), 16.f) : glyphWidth(g(Act::PrevTab), 16.f)) + 14.f;
   float rbW = glyphWidth(g(Act::NextTab), 16.f), rbX = px + pw - 20.f - rbW;
   static const bool s_lightsTab = paths::iniInt("EditorLights", 1) == 1;
@@ -2838,6 +2895,7 @@ void setGuide(bool on) {
 
 // The shot on screen as the project is left, for the menus. A few frames at most.
 void takeProjectPicture() {
+  camtrack::showLamp(-1);
   thumbs::drop();
   sound::stop();
   session::setInput(false);
@@ -2878,12 +2936,20 @@ void screenProject() {
   else if (binds::pressed(Act::Redo)) undo(true);
   pc = session::pclip();
   if (!pc || !session::clip()) { go(Screen::Main); return; }
+  if (g_moveLight && (g_tab != 2 || g_light >= int(pc->lights.size()))) setMoveLight(false);
+  if (binds::pressed(Act::MoveLight) || hit("Move Light")) {
+    if (!g_moveLight && s_lights && !pc->lights.empty() && g_tab != 2) {
+      g_tab = 2;
+      g_row = g_rowScroll = 0;
+    }
+    setMoveLight(!g_moveLight);
+  }
   if (binds::pressed(Act::EditCamera) || hit("Edit Camera") || hit("Done")) setEditCamera(!g_editCam);
   if (!g_ptr.down) {
     if (g_drag == Drag::Clip) dropClip();
     g_drag = Drag::None;
   }
-  if (!g_editCam) {
+  if (!g_editCam && !g_moveLight) {
     if (binds::pressed(Act::Split)) splitHere();
     if (binds::pressed(Act::Copy)) {
       if (keyHere()) copyKeys(false);
@@ -3008,7 +3074,7 @@ void screenProject() {
   }
   // Zoom the timeline: the wheel over it (with Shift, along it), or the camera's
   // zoom keys while the camera isn't being flown.
-  if (!g_editCam) {
+  if (!g_editCam && !g_moveLight) {
     const bool there = !g_hideUi && over(kLineX - 16.f, lineY() - 44.f, lineW() + 32.f, kLineH + 64.f);
     const timeline::Track k = track(dur);
     if (int wheel = there ? input::mouseWheel() : 0) {
@@ -3237,6 +3303,12 @@ void screenProject() {
   session::setLive(pc->keys.empty() ? g_newMode : CamMode::Free, g_newTarget);
   const float rollWas = g_CamRoll;
   session::setInput(g_editCam); // held still unless the camera is being edited
+  if (g_playing) setMoveLight(false);
+  if (g_moveLight && g_tab == 2 && g_light < int(pc->lights.size())) {
+    if (const camtrack::LightMark *m = lightMark(g_light))
+      camtrack::flyLight(pc->lights[size_t(g_light)], *m, FreeCam_ReadFlight(), g_t, viewNow());
+  }
+  camtrack::showLamp(g_tab == 2 && !g_playing && !g_hideUi && !g_wantPicture ? g_light : -1);
   camtrack::Pose pose = session::show(g_t, g_playing, fly);
   if (g_playing) {
     float in = 0, out = 0;
@@ -3268,7 +3340,7 @@ void screenProject() {
     s_openClip = pc->path;
     s_openAt = game::now();
   }
-  if (game::now() - s_openAt > 1.0 && !g_editCam && g_dissolve.state == Dissolve::None && !thumbs::stamp(pc->path)) {
+  if (game::now() - s_openAt > 1.0 && !g_editCam && !g_moveLight && g_dissolve.state == Dissolve::None && !thumbs::stamp(pc->path)) {
     g_wantPicture = true; // the guide goes first
     if (g_guideDown > 3) {
       g_wantPicture = false;
@@ -3300,9 +3372,11 @@ void screenProject() {
 
   drawTimeline();
   std::vector<std::pair<std::string, std::string>> hints;
-  if (g_editCam) {
-    hints = {{"Done", padConnected() ? "B" : keyOf(Act::EditCamera)}, {keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)}};
-    if (!padConnected()) hints.insert(hints.end(), {{"Speed", tr("Wheel", "key")}, {"Zoom", g(Act::ZoomOut, Act::ZoomIn)}}); // with a controller, their rows
+  if (g_editCam || g_moveLight) {
+    hints = {{"Done", padConnected() ? "B" : keyOf(g_editCam ? Act::EditCamera : Act::MoveLight)}};
+    if (g_editCam) hints.push_back({keyHere() ? "Update Key" : "Add Key", g(Act::AddKeyframe)});
+    if (!padConnected()) hints.push_back({"Speed", tr("Wheel", "key")}); // with a controller, their rows
+    if (!padConnected() && g_editCam) hints.push_back({"Zoom", g(Act::ZoomOut, Act::ZoomIn)});
     hints.insert(hints.end(), {{"Roll", g(Act::RollLeft, Act::RollRight)},
                                {"Look", padConnected() ? std::string("R") : tr("Mouse", "key") + " / " + turnKeys()},
                                {"Down / Up", g(Act::Down, Act::Up)},
@@ -3315,12 +3389,15 @@ void screenProject() {
     hints.push_back({g_playing ? "Pause" : "Play", g(Act::Play)});
     hints.push_back({"Scrub", g(Act::ScrubBack, Act::ScrubForward)});
     hints.push_back({"Jump", g(Act::ClipStart, Act::ClipEnd)});
+    if (g_tab == 2 && !pc->lights.empty() && (!padConnected() || binds::hasPad(Act::MoveLight))) hints.push_back({"Move Light", g(Act::MoveLight)});
     if (!padConnected() || binds::hasPad(Act::EditCamera)) hints.push_back({"Edit Camera", g(Act::EditCamera)}); // with a controller, A on the first row
   }
   hintsBar(hints, true);
 
   if (g_editCam) {
-    if (back()) setEditCamera(false); // first out of the camera, then out of the project
+    if (back()) setEditCamera(false);
+  } else if (g_moveLight) {
+    if (back()) setMoveLight(false); // first out of the camera, then out of the project
   } else if (back()) {
     g_playing = false;
     sound::stop();
@@ -3355,7 +3432,7 @@ void open() {
   g_openedAt = vui::time();
   g_ptr = Pointer{};
   g_drag = Drag::None;
-  g_editCam = false;
+  g_editCam = g_moveLight = false;
   playervis::begin();
   capture::install();       // the Present hook names the screen images the HUD draws into
   hudhide::setHidden(true); // the game's interface draws are skipped while the editor is open
@@ -3450,10 +3527,10 @@ void tick() {
     } else holdWorld(0.f);
   } else holdWorld(1.f);
 
-  binds::flying(g_screen == Screen::Project && g_editCam);
+  binds::flying(g_screen == Screen::Project && (g_editCam || g_moveLight));
 
   // The pointer. It hides while the keys or pad are used, until the mouse moves.
-  const bool editing = g_screen == Screen::Project && (g_editCam || g_hideUi);
+  const bool editing = g_screen == Screen::Project && (g_editCam || g_moveLight || g_hideUi);
   g_ptr.on = !editing && g_screen != Screen::Busy;
   input::cursorFrame(g_ptr.on);
   g_ptr.moved = g_ptr.on && input::cursorMoved();

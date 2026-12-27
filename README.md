@@ -125,6 +125,7 @@ These are the defaults. Nearly all of them can be changed in [ViceEditor.ini](#s
 | Camera down / up | Ctrl / Space | LT / RT |
 | Roll the camera | Q / E | LB / RB |
 | Camera speed; zoom | wheel; - and + | Speed and Field of View rows |
+| Move Light on / off, on the Lighting tab: the camera's controls move, turn and roll the light instead | L, or the first Lighting row | A on the first Lighting row; B also ends it |
 | Switch tab (Edit Camera off) | Q / E | LB / RB |
 | Choose or change a setting; held, sliders speed up | arrows (Edit Camera off) | D-pad |
 | Play / pause | P | X |

@@ -125,7 +125,8 @@ struct Light {
   float rectH = -1, rectV = -1;  // rect barn-door angles (degrees)
   float hsv[3] = {30.f, 16.f, 100.f}; // Colour rows when customColour (hue deg, sat and brightness 0..100)
   bool aimAtTarget = true;       // point at the target; else along aim[]
-  float aim[2] = {-20.f, 0.f};   // pitch, yaw (deg, world) when not aiming at the target
+  float aim[2] = {-20.f, 0.f};   // pitch, yaw (deg) when not aiming at the target
+  bool aimRides = false;         // that yaw is from the target's or the camera's heading, so it turns along
 };
 
 uint32_t newClipId();            // never the same twice while the game runs

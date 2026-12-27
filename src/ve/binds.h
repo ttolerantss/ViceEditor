@@ -14,7 +14,7 @@ namespace ve::binds {
 
 enum class Act {
   Record, OpenEditor,
-  EditCamera, Play, ScrubBack, ScrubForward, ScrubFine, ClipStart, ClipEnd, PrevKeyframe, NextKeyframe,
+  EditCamera, MoveLight, Play, ScrubBack, ScrubForward, ScrubFine, ClipStart, ClipEnd, PrevKeyframe, NextKeyframe,
   AddKeyframe, DeleteKeyframe, PrevTab, NextTab, Undo, Redo, HideUI, HideCharacter, GameCamera, Save, Split, Copy, Paste,
   Forward, Back, Left, Right, Up, Down, TurnLeft, TurnRight, TurnUp, TurnDown, RollLeft, RollRight,
   Fast, Slow, ZoomIn, ZoomOut,

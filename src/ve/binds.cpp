@@ -16,6 +16,7 @@ const Def kDefs[] = {
     {Act::Record, "RecordKey", "F5", "RecordPadCombo", "RB+DPadRight", 0, "Start / stop recording (on a controller, hold it)"},
     {Act::OpenEditor, "EditorKey", "None", nullptr, nullptr, 0, "Open the editor without the pause menu"},
     {Act::EditCamera, "KeyEditCamera", "F", "PadEditCamera", "None", 1, "Edit Camera on / off (a controller also has A on the first Camera row)"},
+    {Act::MoveLight, "KeyMoveLight", "L", "PadMoveLight", "None", 1, "Move Light on / off (a controller also has A on the first Lighting row)"},
     {Act::Play, "KeyPlay", "P", "PadPlay", "X", 1, "Play / pause"},
     {Act::ScrubBack, "KeyScrubBack", "Z", "PadScrubBack", "LT", 1, "Scrub back"},
     {Act::ScrubForward, "KeyScrubForward", "C", "PadScrubForward", "RT", 1, "Scrub forward"},

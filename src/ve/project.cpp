@@ -160,6 +160,7 @@ bool Project::save() {
               l.customColour ? 1 : 0, l.power, l.softness, l.shadows ? 1 : 0, l.aimAtTarget ? 1 : 0, l.aim[0], l.aim[1]);
       fprintf(f, " studio %d %g %d %d %g %g %g %g %g %g %g %g %g\n", l.level, l.rotation, l.type, l.shadowMode,
               l.inner, l.outer, l.areaW, l.areaH, l.rectH, l.rectV, l.hsv[0], l.hsv[1], l.hsv[2]);
+      if (l.aimRides) fprintf(f, " rides 1\n");
     }
   }
   bool ok = ferror(f) == 0;
@@ -249,6 +250,8 @@ bool loadProject(const std::string &path, Project &out) {
       Light &l = clip->lights.back();
       sscanf_s(rest, "%d %f %d %d %f %f %f %f %f %f %f %f %f", &l.level, &l.rotation, &l.type, &l.shadowMode, &l.inner,
                &l.outer, &l.areaW, &l.areaH, &l.rectH, &l.rectV, &l.hsv[0], &l.hsv[1], &l.hsv[2]);
+    } else if (w == "rides" && !clip->lights.empty()) {
+      clip->lights.back().aimRides = atoi(rest) != 0;
     } else if (w == "key") {
       clip->keys.emplace_back();
       key = &clip->keys.back();

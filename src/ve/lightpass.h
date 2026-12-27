@@ -19,4 +19,9 @@ bool live();
 std::string describe(); // the game's light manager as it is now, for the log
 // The editor is done with them. Nothing to undo: photo mode never began.
 void stop();
+// The lamp the game draws in the world for the picked light. Not possible: false, the rest works.
+bool lampReady();
+void lamp(bool on);
+unsigned lampFrames(); // frames it was asked for in, for the log
+
 } // namespace ve::lightpass

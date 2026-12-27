@@ -372,6 +372,10 @@ inline float rectHorizontalGet(int id) { return vh::invoke<float>(0xEF7E0783BE5A
 inline float rectVerticalGet(int id) { return vh::invoke<float>(0x4A845CCF34305926ull, id); }
 inline float lightFalloffGet(int id) { return vh::invoke<float>(0x67EC1C807B7699DBull, id); }
 inline Vector3 lightColourGet(int id) { return vh::invoke<Vector3>(0xE8F471CCECC1DDA3ull, id); } // 0..1
+// The lamp Photo Studio shows where the chosen light is: the game draws it itself, in the
+// world, for the light picked here (-1 none) while editing is on.
+inline void lightEditing(bool on) { vh::invoke<void>(0x6FA839AEDCE7E1F0ull, on ? TRUE : FALSE); }
+inline void lightPicked(int id) { vh::invoke<void>(0x52D6F505B13A14A4ull, id); }
 inline uint32_t lightPresetTitle(int preset) { return vh::invoke<uint32_t>(0x8869149D210074DDull, uint32_t(preset) & 0xFF); }
 
 // ---- Player ----
