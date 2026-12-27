@@ -48,6 +48,7 @@ struct Actor {
   uint32_t lightBits = 0; // vehicles: the groups last set on
   ULONGLONG lightsAt = 0; // vehicles: when to look whether they still are
   int lightFails = 0;     // looks in a row that found them changed
+  bool lightsHeld = false; // the game switched them again and again: set every tick
   bool stateSet = false;  // vehicles: doors / damage / dirt set from the clip; peds: weapon
   uint8_t doors[8] = {};
   uint8_t doorFails[8] = {};  // times a door was found shut although it was just opened
@@ -2310,7 +2311,9 @@ void apply(float t, bool playing) {
         // the game itself, may have switched them since.
         const ULONGLONG now = GetTickCount64();
         if (!a.lightsSet || bits != a.lightBits) a.lightsAt = now + 300, a.lightFails = 0; // time to take
-        else if (now >= a.lightsAt && a.lightFails < 6) {
+        else if (a.lightsHeld) { // the game keeps switching them: said every tick, or they blink
+          for (int i = 0; i < 3; ++i) nat::setLightGroup(a.handle, kLightGroups[i], (bits >> i & 1) != 0);
+        } else if (now >= a.lightsAt) {
           bool same = true;
           for (int i = 0; i < 3; ++i) {
             const bool want = (bits >> i & 1) != 0;
@@ -2323,6 +2326,10 @@ void apply(float t, bool playing) {
                         playing ? "playing" : "paused");
           }
           a.lightFails = same ? 0 : a.lightFails + 1;
+          if (a.lightFails >= 2) {
+            a.lightsHeld = true;
+            game::log("replay: car %u's lights are held from here", a.id);
+          }
           if (!same) a.lightsAt = now + 300;
         }
         a.lightBits = bits;

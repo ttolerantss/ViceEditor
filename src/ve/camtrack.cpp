@@ -470,7 +470,10 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
   }
   const size_t want = gameLights() ? std::min<size_t>(c.lights.size(), 5) : c.lights.size(); // the game's cap
   static int s_tellIn = 0; // ticks until the log says how a new light ended up
+  static ULONGLONG s_tellAt = 0; // and every so often while there are any
+  if (gameLights() && !s_tellIn && !g_ids.empty() && GetTickCount64() >= s_tellAt) s_tellIn = 1;
   const bool tell = s_tellIn && --s_tellIn == 0;
+  if (tell) s_tellAt = GetTickCount64() + 20000;
   if (tell) game::log("lights: %s", lightpass::describe().c_str());
   if (gameLights()) {
     while (g_ids.size() < want) {
@@ -493,6 +496,7 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
       g_ownSet.pop_back();
     }
   }
+  if (gameLights() && !g_ids.empty() && lightpass::keepHolder(cam.pos)) s_tellIn = 30;
   for (size_t i = 0; i < want; ++i) {
     const Light &l = c.lights[i];
     Vector3 p = game::vec(l.pos[0], l.pos[1], l.pos[2]);

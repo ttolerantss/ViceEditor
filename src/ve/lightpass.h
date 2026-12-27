@@ -9,6 +9,8 @@
 #pragma once
 #include <string>
 
+#include "types.h"
+
 namespace ve::lightpass {
 // True once that step can be replaced. False: the lights must not be started.
 bool ready();
@@ -16,6 +18,10 @@ bool ready();
 void start();
 // The lights asked for are there, without photo mode.
 bool live();
+// All the lights hang on one object in the world, made where the first was added. The game never
+// moves it, nor makes it again once it is gone, and then nothing is lit. Called each tick with a
+// place near the lights (and the focus there): makes it again when it is gone or far off. True if it did.
+bool keepHolder(const Vector3 &near_);
 std::string describe(); // the game's light manager as it is now, for the log
 // The editor is done with them. Nothing to undo: photo mode never began.
 void stop();
