@@ -340,6 +340,28 @@ namespace {
 std::vector<int> g_ids;
 std::vector<int> g_presetSet; // the preset each was last given (-1 none)
 std::vector<unsigned> g_ownSet; // and which of its values were replaced since (Light::overrides)
+// What each game light was last told. Every setter makes the game lay the lights out in the world
+// again on its next frame, so, as Photo Studio does, only what is new is sent.
+struct Sent {
+  int on = -1;
+  float v[22];
+  Sent() { forget(); }
+  void forget() {
+    on = -1;
+    for (float &x : v) x = NAN; // equal to nothing
+  }
+  bool news(int at, float x) {
+    if (fabsf(v[at] - x) <= 1e-4f) return false;
+    v[at] = x;
+    return true;
+  }
+  bool news(int at, const Vector3 &p) {
+    if (fabsf(v[at] - p.x) <= 1e-4f && fabsf(v[at + 1] - p.y) <= 1e-4f && fabsf(v[at + 2] - p.z) <= 1e-4f) return false;
+    v[at] = p.x, v[at + 1] = p.y, v[at + 2] = p.z;
+    return true;
+  }
+};
+std::vector<Sent> g_sent;
 const ProjectClip *g_litClip = nullptr;
 std::vector<LightMark> g_marks;
 bool g_lightsOn = false;
@@ -451,6 +473,7 @@ void clearLights() {
   g_ids.clear();
   g_presetSet.clear();
   g_ownSet.clear();
+  g_sent.clear();
   g_litClip = nullptr;
   if (g_lightsOn) game::log("lights: done with");
   lightpass::stop();
@@ -467,6 +490,7 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
   if (&c != g_litClip) { // another clip: every light is set afresh
     g_litClip = &c;
     for (int &p : g_presetSet) p = -1;
+    for (Sent &x : g_sent) x.forget();
   }
   const size_t want = gameLights() ? std::min<size_t>(c.lights.size(), 5) : c.lights.size(); // the game's cap
   static int s_tellIn = 0; // ticks until the log says how a new light ended up
@@ -485,6 +509,7 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
       g_ids.push_back(id);
       g_presetSet.push_back(p);
       g_ownSet.push_back(0);
+      g_sent.emplace_back();
       game::log("lights: added game light %d (preset %d of %d)", id, p, n);
       s_tellIn = 30;
     }
@@ -494,9 +519,14 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
       g_ids.pop_back();
       g_presetSet.pop_back();
       g_ownSet.pop_back();
+      g_sent.pop_back();
     }
   }
-  if (gameLights() && !g_ids.empty() && lightpass::keepHolder(cam.pos)) s_tellIn = 30;
+  if (gameLights() && !g_ids.empty() && lightpass::keepHolder(cam.pos)) {
+    s_tellIn = 30;
+    for (Sent &x : g_sent) x.forget();
+  }
+  bool anyOn = false;
   for (size_t i = 0; i < want; ++i) {
     const Light &l = c.lights[i];
     Vector3 p = game::vec(l.pos[0], l.pos[1], l.pos[2]);
@@ -522,6 +552,7 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
       continue;
     }
     int id = g_ids[i];
+    Sent &sent = g_sent[i];
     const int preset = clampPreset(l.preset, n);
     // The preset copy resets type, colour, shadows, falloff, cone and area. Sent again
     // too when a value of its own is gone (preset colour, or the light before it deleted).
@@ -530,9 +561,11 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
       nat::lightPreset(id, preset);
       g_presetSet[i] = preset;
       g_ownSet[i] = 0;
+      sent.forget();
     }
-    nat::lightVisible(id, placed);
+    if (sent.on != int(placed)) nat::lightVisible(id, placed), sent.on = placed;
     if (!placed) continue;
+    anyOn = true;
     g_ownSet[i] = own;
     // Direction and tangent from one frame, rolled about the aim (Rotation row: roll = v - 90).
     float hx = d.y, hy = -d.x, hn = sqrtf(hx * hx + hy * hy);
@@ -540,20 +573,20 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
     Vector3 up = game::vec(right.y * d.z - right.z * d.y, right.z * d.x - right.x * d.z, right.x * d.y - right.y * d.x);
     float r = (l.rotation - 90.f) * game::kDeg2Rad, cr = cosf(r), sr = sinf(r);
     Vector3 tan = game::vec(right.x * cr + up.x * sr, right.y * cr + up.y * sr, right.z * cr + up.z * sr);
-    nat::lightPos(id, p);
-    nat::lightDir(id, d);
-    nat::lightTangent(id, tan);
+    if (sent.news(0, p)) nat::lightPos(id, p);
+    if (sent.news(3, d)) nat::lightDir(id, d);
+    if (sent.news(6, tan)) nat::lightTangent(id, tan);
     // The rows' overrides, sent after the preset as the game's setters do.
-    if (l.type >= 0 && l.type <= 3) nat::lightType(id, l.type);
-    if (l.inner >= 0) nat::spotInner(id, l.inner * game::kDeg2Rad);
-    if (l.outer >= 0) nat::spotOuter(id, l.outer * game::kDeg2Rad);
-    if (l.areaW >= 0) nat::lightAreaWidthSet(id, l.areaW);
-    if (l.areaH >= 0) nat::lightAreaHeightSet(id, l.areaH);
-    if (l.rectH >= 0) nat::rectHorizontal(id, l.rectH * game::kDeg2Rad);
-    if (l.rectV >= 0) nat::rectVertical(id, l.rectV * game::kDeg2Rad);
-    if (l.customColour) nat::lightColour(id, game::vec(l.rgb[0] / 255.f, l.rgb[1] / 255.f, l.rgb[2] / 255.f));
-    if (l.softness >= 0) nat::lightFalloff(id, std::min(l.softness, 50.f));
-    if (l.shadowMode >= 0) {
+    if (l.type >= 0 && l.type <= 3 && sent.news(9, float(l.type))) nat::lightType(id, l.type);
+    if (l.inner >= 0 && sent.news(10, l.inner)) nat::spotInner(id, l.inner * game::kDeg2Rad);
+    if (l.outer >= 0 && sent.news(11, l.outer)) nat::spotOuter(id, l.outer * game::kDeg2Rad);
+    if (l.areaW >= 0 && sent.news(12, l.areaW)) nat::lightAreaWidthSet(id, l.areaW);
+    if (l.areaH >= 0 && sent.news(13, l.areaH)) nat::lightAreaHeightSet(id, l.areaH);
+    if (l.rectH >= 0 && sent.news(14, l.rectH)) nat::rectHorizontal(id, l.rectH * game::kDeg2Rad);
+    if (l.rectV >= 0 && sent.news(15, l.rectV)) nat::rectVertical(id, l.rectV * game::kDeg2Rad);
+    if (const Vector3 rgb = game::vec(l.rgb[0] / 255.f, l.rgb[1] / 255.f, l.rgb[2] / 255.f); l.customColour && sent.news(16, rgb)) nat::lightColour(id, rgb);
+    if (l.softness >= 0 && sent.news(19, l.softness)) nat::lightFalloff(id, std::min(l.softness, 50.f));
+    if (l.shadowMode >= 0 && sent.news(20, float(l.shadowMode))) {
       nat::lightMovingShadows(id, l.shadowMode == 1);
       nat::lightShadows(id, l.shadowMode == 2);
     }
@@ -562,13 +595,14 @@ void drawLights(const ProjectClip &c, float t, const Pose &cam) {
     float slider = std::clamp(float(l.level) / 100.f, 0.f, 1.f);
     float I = nat::easingLerp(nat::lightPresetCurve(preset), slider, 0.001f, nat::lightPresetMax(preset));
     if (nat::lightPresetAreaScaled(preset)) I *= nat::lightAreaHeight(id) * nat::lightAreaWidth(id);
-    nat::lightIntensity(id, I);
+    if (sent.news(21, I)) nat::lightIntensity(id, I);
     if (tell) {
       const float cx = p.x - cam.pos.x, cy = p.y - cam.pos.y, cz = p.z - cam.pos.z;
       game::log("lights: light %d at %.1f %.1f %.1f, %.1f m from the camera, %.1f m from its target, brightness %.2f, reach %.1f m", id,
                 p.x, p.y, p.z, sqrtf(cx * cx + cy * cy + cz * cz), haveTarget ? distanceTo(l.target, t, p) : -1.f, I, nat::lightFalloffGet(id));
     }
   }
+  if (gameLights() && !g_ids.empty() && lightpass::mend(!anyOn)) s_tellIn = 30;
   if (gameLights()) lamp(g_lampWant >= 0 && size_t(g_lampWant) < g_ids.size() ? g_ids[size_t(g_lampWant)] : -1);
 }
 

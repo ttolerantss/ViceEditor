@@ -22,6 +22,9 @@ bool live();
 // moves it, nor makes it again once it is gone, and then nothing is lit. Called each tick with a
 // place near the lights (and the focus there): makes it again when it is gone or far off. True if it did.
 bool keepHolder(const Vector3 &near_);
+// The object is there but no lights were built for it: after a moment, has the game build them, as it does
+// itself when a light is added. Called each tick; `off`: no light is on, so nothing is expected. True if it did.
+bool mend(bool off);
 std::string describe(); // the game's light manager as it is now, for the log
 // The editor is done with them. Nothing to undo: photo mode never began.
 void stop();

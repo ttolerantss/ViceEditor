@@ -35,10 +35,12 @@ constexpr uint8_t kIsPhotoBytes[16] = {0x83, 0xF9, 0x02, 0x0F, 0x94, 0xC0, 0xC3,
                                        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
 constexpr uint8_t kLampCallBytes[16] = {0xE8, 0xB6, 0xE0, 0x72, 0x03, 0x88, 0x44, 0x24,
                                         0x6B, 0xE8, 0x3D, 0x56, 0xE7, 0xFE, 0x84, 0xC0};
+// And one more asker: "is this person lit by the lights?" says no outside photo mode.
+constexpr uint64_t kLitBackRva = 0x02362133u;
 using IsPhotoFn = bool (*)(int state);
 IsPhotoFn g_isPhoto = nullptr;
 vise_handle_t g_lampHook{};
-uintptr_t g_lampBack = 0;
+uintptr_t g_lampBack = 0, g_litBack = 0;
 std::atomic<bool> g_lamp{false};
 std::atomic<unsigned> g_lampDrawn{0};
 bool g_lampReady = false;
@@ -51,6 +53,16 @@ constexpr uint8_t kDeleteBytes[16] = {0x81, 0xF9, 0xFF, 0xFF, 0x01, 0x00, 0x74, 
 constexpr uint64_t kObjectPoolRva = 0x0ABBE2E8u; // read by the delete above
 // Every light in the scene, and what each came to this frame (for the log only).
 constexpr uint64_t kSceneCountRva = 0x0957F18Cu, kSceneListRva = 0x0957F190u, kSceneResultRva = 0x0957F1A0u;
+// How the object comes to light anything: once near the focus its render record is marked near,
+// then a light is built for each description (rebuild does that) and put in the world.
+constexpr uint64_t kRecordRva = 0x05162130u, kRebuildRva = 0x035C9E90u, kFocusRva = 0x04F8C5C0u;
+constexpr uint8_t kRecordBytes[16] = {0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x74, 0xD2, 0xA5, 0x05, 0xC4, 0xE2, 0x78, 0xF7};
+constexpr uint8_t kRebuildBytes[16] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x31, 0xD2, 0x48, 0x89, 0xCE, 0xE8, 0x01, 0x7B, 0x94, 0xFD, 0x8B};
+constexpr uint8_t kFocusBytes[16] = {0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCE, 0xE8, 0x53, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0};
+constexpr uint64_t kNearListRva = 0x0895E2A8u; // owners of lights: x, y, z, radius squared, id
+using RecordFn = uint8_t *(*)(unsigned component);
+using RebuildFn = void (*)(uint8_t *entity);
+using FocusFn = void (*)(float *out);
 constexpr unsigned kNoHolder = 0x1FFFFu;
 constexpr float kHolderFar = 100.f;
 using DeleteFn = void (*)(unsigned handle);
@@ -154,6 +166,96 @@ int litNow(uintptr_t base, Lit *out, int max) { // SEH only. Our lights in the s
   }
 }
 
+// Each step between the object and the light it gives, as the game has them now.
+struct Chain {
+  bool record, marked, listed, model;
+  unsigned built, placed;      // lights built for it, and those of them in the world
+  unsigned alpha, flags;       // of the first
+  float radius, focusAway;     // the distance it is kept within, and how far the focus is
+  unsigned scene;              // lights of any kind in the scene's list
+};
+bool chain(uintptr_t base, Chain &o) { // SEH only
+  __try {
+    o = {};
+    o.radius = o.focusAway = -1.f;
+    const uint8_t *m = *reinterpret_cast<const uint8_t *const *>(base + kManagerPtrRva);
+    const unsigned handle = m ? *reinterpret_cast<const unsigned *>(m + 0x48) : kNoHolder;
+    const uint8_t *own = holderAt(base, handle);
+    if (!own) return false;
+    o.scene = *reinterpret_cast<const unsigned *>(base + kSceneCountRva);
+    const uint8_t *def = *reinterpret_cast<const uint8_t *const *>(own + 0x20);
+    o.model = def && (def[0x84] & 8);
+    const uint8_t *rec = reinterpret_cast<RecordFn>(base + kRecordRva)(*reinterpret_cast<const unsigned *>(own + 0x9C));
+    o.record = rec != nullptr;
+    if (rec) {
+      o.marked = (rec[0x59] & 2) != 0;
+      o.built = *reinterpret_cast<const unsigned *>(rec + 0x2C);
+      const uint8_t *const *lights = *reinterpret_cast<const uint8_t *const *const *>(rec + 0x30);
+      for (unsigned i = 0; lights && i < o.built && i < 16; ++i) {
+        if ((*reinterpret_cast<const unsigned *>(lights[i] + 0xA4) & 0xFFFE) != 0x7FFE) ++o.placed;
+        if (!i) o.alpha = lights[i][0x90], o.flags = *reinterpret_cast<const unsigned *>(lights[i] + 0xF8);
+      }
+    }
+    alignas(16) float at[4] = {};
+    reinterpret_cast<FocusFn>(base + kFocusRva)(at);
+    const int16_t *cell = reinterpret_cast<const int16_t *>(own + 0x7C);
+    const float *p = reinterpret_cast<const float *>(own + 0x70);
+    const float dx = p[0] + cell[0] * 32.f - at[0], dy = p[1] + cell[1] * 32.f - at[1], dz = p[2] - at[2];
+    o.focusAway = sqrtf(dx * dx + dy * dy + dz * dz);
+    const uint8_t *pool = *reinterpret_cast<const uint8_t *const *>(base + kObjectPoolRva);
+    const unsigned slot = handle & kNoHolder, entry = (*reinterpret_cast<const unsigned *const *>(pool + 0x28))[slot];
+    const unsigned id = ((entry << 5) & 0xFFC00000u) | (4u << 17) | slot; // 4: an object
+    const uint8_t *near_ = reinterpret_cast<const uint8_t *>(base + kNearListRva);
+    const unsigned n = *reinterpret_cast<const unsigned *>(near_ + 0x44);
+    const unsigned *ids = *reinterpret_cast<const unsigned *const *>(near_ + 0x48);
+    const float *r2 = *reinterpret_cast<const float *const *>(near_ + 0x38);
+    for (unsigned i = 0; ids && r2 && i < n && i < 100000; ++i)
+      if (ids[i] == id) {
+        o.listed = true;
+        o.radius = sqrtf(r2[i]);
+        break;
+      }
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+// What the game itself does when a light is added to or taken from the object.
+bool rebuild(uintptr_t base) { // SEH only
+  __try {
+    const uint8_t *m = *reinterpret_cast<const uint8_t *const *>(base + kManagerPtrRva);
+    uint8_t *own = m ? holderAt(base, *reinterpret_cast<const unsigned *>(m + 0x48)) : nullptr;
+    uint8_t *rec = own ? reinterpret_cast<RecordFn>(base + kRecordRva)(*reinterpret_cast<const unsigned *>(own + 0x9C)) : nullptr;
+    if (!rec) return false;
+    rec[0x59] |= 2;
+    reinterpret_cast<RebuildFn>(base + kRebuildRva)(own);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
+bool chainKnown(uintptr_t base) {
+  static int s_can = -1;
+  if (s_can < 0) {
+    s_can = g_installed && base && same(base + kRecordRva, kRecordBytes) && same(base + kRebuildRva, kRebuildBytes) &&
+            same(base + kFocusRva, kFocusBytes);
+    if (!s_can) game::log("lights: the steps to the light can't be read");
+  }
+  return s_can == 1;
+}
+
+std::string chainText(uintptr_t base) {
+  Chain c{};
+  if (!chainKnown(base) || !chain(base, c)) return "steps unknown";
+  char b[320];
+  snprintf(b, sizeof(b), "steps: model %d, near list %d (within %.0f m, focus %.1f m away), marked near %d, %u built, %u in the world, "
+           "alpha %u, flags %08X, %u lights in the scene",
+           c.model, c.listed, c.radius, c.focusAway, c.marked, c.built, c.placed, c.alpha, c.flags, c.scene);
+  return b;
+}
+
 void beginDetour(int32_t *manager) {
   if (!g_asked.exchange(false)) return g_begin(manager); // Photo Studio's own
   *manager = 0;
@@ -163,6 +265,7 @@ void beginDetour(int32_t *manager) {
 
 bool isPhotoDetour(int state) {
   if (state == 2) return true;
+  if (g_live.load(std::memory_order_relaxed) && reinterpret_cast<uintptr_t>(_ReturnAddress()) == g_litBack) return true;
   if (!g_lamp.load(std::memory_order_relaxed) || reinterpret_cast<uintptr_t>(_ReturnAddress()) != g_lampBack) return false;
   g_lampDrawn.fetch_add(1, std::memory_order_relaxed);
   return true;
@@ -172,6 +275,7 @@ void hookLamp(const vise_host_api_v1 *host, uintptr_t base) {
   vise_status_t st = VISE_ERR_UNAVAILABLE;
   if (same(base + kLampCallRva, kLampCallBytes)) {
     g_lampBack = base + kLampCallRva + 5;
+    g_litBack = base + kLitBackRva;
     vise_hook_desc_v1 d{};
     d.size = sizeof(d);
     d.target_rva = kIsPhotoRva;
@@ -245,6 +349,28 @@ bool keepHolder(const Vector3 &p) {
   return done;
 }
 
+bool mend(bool off) {
+  static ULONGLONG s_since = 0, s_next = 0;
+  static int s_told = 0;
+  const uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
+  if (!chainKnown(base)) return false;
+  Chain c{};
+  const bool good = !chain(base, c) || (c.built && c.placed == c.built);
+  const ULONGLONG now = GetTickCount64();
+  if (good || off) s_since = 0;
+  if (good || off) return false;
+  if (!s_since) s_since = now;
+  if (now - s_since < 700 || now < s_next) return false; // the game gets the time to do it itself
+  s_next = now + 2000;
+  const std::string before = s_told < 12 ? chainText(base) : std::string();
+  const bool done = rebuild(base);
+  if (s_told++ < 12) {
+    game::log("lights: nothing was built to give light. %s", before.c_str());
+    game::log("lights: %s. %s", done ? "had the game build them" : "the game couldn't build them", chainText(base).c_str());
+  }
+  return done;
+}
+
 // The lights share one object in the world, and without it nothing is lit.
 std::string describe() {
   Look l{};
@@ -255,6 +381,7 @@ std::string describe() {
   snprintf(b, sizeof(b), "manager state %d, %u lights, %s (%08X) at %.1f %.1f %.1f, alpha %d, %u people lit", l.state, l.lights,
            h.there ? "in the world" : "NOT in the world", l.entity, h.x, h.y, h.z, h.alpha, l.peds);
   std::string s = b;
+  s += "; " + chainText(base);
   Lit lit[5];
   const int n = litNow(base, lit, 5);
   if (n <= 0) s += n < 0 ? "; the scene's lights can't be read" : "; none of them in the scene's list";
