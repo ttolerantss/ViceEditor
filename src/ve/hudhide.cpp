@@ -1,6 +1,7 @@
 // ViceEditor - hiding the game's HUD without ReShade (see hudhide.h).
 #include "hudhide.h"
 #include "paths.h"
+#include "../runner.h"
 
 #include <windows.h>
 #include <d3d12.h>
@@ -117,6 +118,7 @@ struct PipeInfo {
   bool blend = false;
   bool hasPs = false;
   bool plane = false; // VODKA's own shader that lays the interface plane over the scene
+  bool lit = false;   // the same, but it mixes with the scene itself (HDR at 4K), unblended
 };
 SRWLOCK g_pipeLock = SRWLOCK_INIT;
 std::unordered_map<void *, PipeInfo> g_pipeInfo;
@@ -160,12 +162,16 @@ uint32_t psCrc(const D3D12_SHADER_BYTECODE *ps) {
 // VODKA compiles its plane shader (crates/larp-gpu/src/planes.rs) from source at
 // run time, so the names of its constants and sampler are in the bytecode. Its
 // overlay shader (F9 / F10) has the first but calls no sampler "stretch".
-bool isPlaneShader(const D3D12_SHADER_BYTECODE *ps) {
+// Tequila has another that reads the scene, "scene", and lays the interface over
+// it as light: that one isn't blended, but is the interface all the same.
+bool isPlaneShader(const D3D12_SHADER_BYTECODE *ps, bool *lit = nullptr) {
   if (!ps || !ps->pShaderBytecode || ps->BytecodeLength < 32 || ps->BytecodeLength > 16384) return false;
   const char *b = static_cast<const char *>(ps->pShaderBytecode), *e = b + ps->BytecodeLength;
   if (memcmp(b, "DXBC", 4) != 0) return false;
   auto has = [&](const char *s) { return std::search(b, e, s, s + strlen(s) + 1) != e; }; // with its NUL
-  return has("paper_white_nits") && has("stretch");
+  if (!has("paper_white_nits") || !has("stretch")) return false;
+  if (lit) *lit = has("scene");
+  return true;
 }
 // Bounded counters: enough to tell in the log that a hook runs, without
 // every recording thread fighting over one cache line.
@@ -179,7 +185,7 @@ void note(void *obj, const D3D12_SHADER_BYTECODE *ps, bool blend) {
   pi.hasPs = ps && ps->pShaderBytecode && ps->BytecodeLength;
   pi.crc = psCrc(ps);
   pi.blend = blend;
-  pi.plane = isPlaneShader(ps);
+  pi.plane = isPlaneShader(ps, &pi.lit);
   if (pi.plane) g_planePipes.fetch_add(1, std::memory_order_relaxed);
   if (pi.plane && !blend) g_planeOpaque.fetch_add(1);
   g_pipes.fetch_add(1, std::memory_order_relaxed);
@@ -336,7 +342,7 @@ bool skip(ID3D12GraphicsCommandList *l) {
   tick(g_drawCalls);
   if (tl_list != l) return false;
   // Blended = the interface over the scene. Unblended is the scene itself (frame generation): keep it.
-  if (tl_pipe.plane && tl_pipe.blend) {
+  if (tl_pipe.plane && (tl_pipe.blend || tl_pipe.lit)) {
     g_planeDraws.fetch_add(1, std::memory_order_relaxed);
     if ((g_mode & 4) && g_hide.load(std::memory_order_relaxed)) {
       g_planeSkipped.fetch_add(1, std::memory_order_relaxed);
@@ -413,6 +419,62 @@ HRESULT STDMETHODCALLTYPE hkCreateList1(ID3D12Device4 *dev, UINT node, D3D12_COM
   return hr;
 }
 
+// Tequila's native version draws the scene and the interface in one go, so there
+// is no draw to leave out. Its pass has a root signature of 32-bit constants
+// (21) and a buffer, one sampler, shaders that index the heap directly, and right
+// after it a small heap: pairs of views, the scene and then the interface. An
+// empty second view reads as nothing, and the scene is shown as it is.
+bool isNativeRoot(const void *blob, SIZE_T size) {
+  ID3D12VersionedRootSignatureDeserializer *de = nullptr;
+  if (!blob || size >= 1024 || FAILED(D3D12CreateVersionedRootSignatureDeserializer(blob, size, IID_PPV_ARGS(&de)))) return false;
+  const D3D12_VERSIONED_ROOT_SIGNATURE_DESC *v = nullptr;
+  bool is = false;
+  if (SUCCEEDED(de->GetRootSignatureDescAtVersion(D3D_ROOT_SIGNATURE_VERSION_1_1, &v)) && v) {
+    const D3D12_ROOT_SIGNATURE_DESC1 &d = v->Desc_1_1;
+    is = d.NumParameters == 2 && d.NumStaticSamplers == 1 && (d.Flags & D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED) &&
+         d.pParameters[0].ParameterType == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS &&
+         d.pParameters[0].Constants.Num32BitValues >= 12 && d.pParameters[0].Constants.Num32BitValues <= 40 &&
+         d.pParameters[1].ParameterType == D3D12_ROOT_PARAMETER_TYPE_SRV;
+  }
+  de->Release();
+  return is;
+}
+bool g_native = false;
+std::atomic<SIZE_T> g_nativeViews{0}, g_nativeViewsEnd{0};
+SIZE_T g_nativeStep = 0;
+thread_local bool tl_nativeRoot = false;
+HRESULT STDMETHODCALLTYPE hkNativeRootSig(ID3D12Device *dev, UINT node, const void *blob, SIZE_T size, REFIID riid, void **out) {
+  HRESULT hr = g_createRootSig(dev, node, blob, size, riid, out);
+  tl_nativeRoot = SUCCEEDED(hr) && isNativeRoot(blob, size);
+  return hr;
+}
+HRESULT STDMETHODCALLTYPE hkNativeHeap(ID3D12Device *dev, const D3D12_DESCRIPTOR_HEAP_DESC *d, REFIID riid, void **out) {
+  HRESULT hr = g_createHeap(dev, d, riid, out);
+  if (tl_nativeRoot && SUCCEEDED(hr) && out && *out && d && d->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV &&
+      d->NumDescriptors >= 4 && d->NumDescriptors <= 256 && d->NumDescriptors % 4 == 0 &&
+      (d->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)) {
+    SIZE_T at = static_cast<ID3D12DescriptorHeap *>(*out)->GetCPUDescriptorHandleForHeapStart().ptr;
+    g_nativeViewsEnd.store(0); // none, while the rest is written
+    g_nativeStep = dev->GetDescriptorHandleIncrementSize(d->Type);
+    g_nativeViews.store(at);
+    g_nativeViewsEnd.store(at + d->NumDescriptors * g_nativeStep);
+  }
+  tl_nativeRoot = false;
+  return hr;
+}
+void STDMETHODCALLTYPE hkNativeSrv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_SHADER_RESOURCE_VIEW_DESC *d,
+                                   D3D12_CPU_DESCRIPTOR_HANDLE h) {
+  if (h.ptr < g_nativeViewsEnd.load(std::memory_order_acquire) && h.ptr >= g_nativeViews.load(std::memory_order_relaxed) &&
+      ((h.ptr - g_nativeViews.load(std::memory_order_relaxed)) / g_nativeStep) % 2 == 1 && res && d) {
+    g_planeDraws.fetch_add(1, std::memory_order_relaxed);
+    if (g_mode && g_hide.load(std::memory_order_relaxed)) {
+      g_planeBlanked.fetch_add(1, std::memory_order_relaxed);
+      res = nullptr;
+    }
+  }
+  g_createSrv(dev, res, d, h);
+}
+
 // The second way, without command lists (mode 8). VODKA's plane pass makes its
 // root signature (one view, 2 constants - 3 since 0.9.0 - and 1 sampler) and then a 64-view heap on
 // the same thread, and writes a view of the interface there for each draw. An
@@ -477,6 +539,15 @@ bool install() {
     return false;
   }
   g_mode = paths::iniInt("HudHideMode", 12);
+  g_native = nativeRunner() != nullptr;
+  if (g_native) { // nothing of the rest is of use there
+    s_ok = patch(dev, kDevCreateRootSig, reinterpret_cast<void *>(hkNativeRootSig), reinterpret_cast<void **>(&g_createRootSig)) &&
+           patch(dev, kDevCreateHeap, reinterpret_cast<void *>(hkNativeHeap), reinterpret_cast<void **>(&g_createHeap)) &&
+           patch(dev, kDevCreateSrv, reinterpret_cast<void *>(hkNativeSrv), reinterpret_cast<void **>(&g_createSrv));
+    release(dev);
+    g_status = s_ok ? "HUD hiding hooked (Tequila native)" : "HUD hiding only partly hooked (Tequila native)";
+    return s_ok;
+  }
   {
     std::string extra = paths::iniString("HudShaders", "");
     for (const char *p = extra.c_str(); *p;) {
@@ -547,6 +618,11 @@ void notePresent(void *swapChain) {
 
 std::string status() {
   char buf[512];
+  if (g_native) {
+    snprintf(buf, sizeof(buf), "%s; mode %d; its views %s, %u views of the interface, %u left empty", g_status.c_str(), g_mode,
+             g_nativeViewsEnd.load() ? "found" : "NOT found", g_planeDraws.load(), g_planeBlanked.load());
+    return buf;
+  }
   size_t backs = 0;
   AcquireSRWLockShared(&g_rtvLock);
   backs = g_back.size();

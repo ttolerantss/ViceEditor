@@ -59,6 +59,10 @@ bool g_gameLooked = false;
 // The build Simple Camera's addresses are for (profiles/1.0.2.1.json in VISE).
 constexpr uint32_t kStamp = 0x6AF783D4u;     // 1794606036
 constexpr uint32_t kImageSize = 184995840u;
+// Tequila's native version puts its own part behind it: the same game, a larger
+// image (0x0B073000 in 0.7.1). Every hook still compares its bytes.
+constexpr uint32_t kImageMost = kImageSize + 0x01000000u;
+bool rightSize(uint64_t n) { return n >= kImageSize && n <= kImageMost; }
 
 bool foreground() {
   HWND fg = GetForegroundWindow();
@@ -81,6 +85,18 @@ bool copyHeader(const void *at, void *out, size_t n) {
 void findGame() {
   if (g_gameLooked) return;
   g_gameLooked = true;
+  if (g_host && g_host->target_image) { // VISE knows it: the only way that can't pick a second copy
+    vise_target_image_info_v1 ti{};
+    ti.size = sizeof(ti);
+    if (g_host->target_image(g_host->ctx, &ti) == VISE_OK && ti.base_address && ti.coff_timestamp == kStamp &&
+        rightSize(ti.image_size)) {
+      g_gameBase = uintptr_t(ti.base_address);
+      g_gameStamp = ti.coff_timestamp;
+      hostLog("game image from VISE at %p (build %u, 0x%llX bytes)", reinterpret_cast<void *>(g_gameBase), g_gameStamp,
+              static_cast<unsigned long long>(ti.image_size));
+      return;
+    }
+  }
   uint8_t *p = nullptr;
   MEMORY_BASIC_INFORMATION mbi;
   while (VirtualQuery(p, &mbi, sizeof(mbi)) == sizeof(mbi)) {
@@ -94,7 +110,7 @@ void findGame() {
         if (lfanew > 0 && lfanew < 0x400 - 0x108) {
           auto nt = reinterpret_cast<IMAGE_NT_HEADERS64 *>(hdr + lfanew);
           if (nt->Signature == IMAGE_NT_SIGNATURE && nt->FileHeader.TimeDateStamp == kStamp &&
-              nt->OptionalHeader.SizeOfImage == kImageSize) {
+              rightSize(nt->OptionalHeader.SizeOfImage)) {
             g_gameBase = reinterpret_cast<uintptr_t>(base);
             g_gameStamp = nt->FileHeader.TimeDateStamp;
             hostLog("game image found at %p (build %u)", base, g_gameStamp);

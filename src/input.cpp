@@ -3,6 +3,7 @@
 #include "reshade_link.h"
 #include "game.h"
 #include "probe.h"
+#include "runner.h"
 #include <psapi.h>
 #include <intrin.h>
 #include <algorithm>
@@ -154,7 +155,7 @@ DWORD WINAPI PadHook(DWORD slot, PadRead *st) {
 // reloads (a newer copy would chain to an unloaded one), so each copy stays
 // loaded and an old copy's hook just passes through once its loop stops.
 void hookLarpPad() {
-  HMODULE exe = GetModuleHandleW(nullptr);
+  HMODULE exe = runnerModule();
   auto base = reinterpret_cast<BYTE *>(exe);
   auto dos = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
   if (dos->e_magic != IMAGE_DOS_SIGNATURE) return;
@@ -200,7 +201,7 @@ std::atomic<bool> g_sdlBlocked{false};
 
 // Only the runner's own reads: ViceHook reads PlayStation pads for us the same way.
 bool fromRunner(const void *caller) {
-  static const uintptr_t s_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+  static const uintptr_t s_base = reinterpret_cast<uintptr_t>(runnerModule());
   static const uintptr_t s_size = [] {
     const BYTE *b = reinterpret_cast<const BYTE *>(s_base);
     return uintptr_t(reinterpret_cast<const IMAGE_NT_HEADERS *>(b + reinterpret_cast<const IMAGE_DOS_HEADER *>(b)->e_lfanew)->OptionalHeader.SizeOfImage);

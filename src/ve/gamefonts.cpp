@@ -670,41 +670,49 @@ std::wstring dosPath(const std::wstring &dev) {
   return L"";
 }
 
+std::wstring wide(const std::string &s) {
+  int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+  std::wstring w(size_t(n > 0 ? n - 1 : 0), L'\0');
+  if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
+  return w;
+}
+
+// "gameDir" of a launcher's settings, or "".
+std::wstring recordedFolder(const std::wstring &cfg) {
+  HANDLE h = CreateFileW(cfg.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return L"";
+  char text[16384];
+  DWORD got = 0;
+  ReadFile(h, text, sizeof(text) - 1, &got, nullptr);
+  CloseHandle(h);
+  text[got] = 0;
+  std::string dir;
+  if (const char *k = strstr(text, "\"gameDir\"")) {
+    const char *q = strchr(k + 9, '"');
+    for (const char *c = q ? q + 1 : nullptr; c && *c && *c != '"'; ++c) {
+      if (*c == '\\' && c[1]) ++c; // JSON escape
+      dir += *c;
+    }
+  }
+  return wide(dir);
+}
+
 // The game folder. VODKA hosts the game in vodka.exe, so the process's own
 // exe is in VODKA's folder: look for the mapped game image instead.
 std::wstring gameFolder() {
   std::string ini = paths::iniString("GameFolder", "");
-  if (!ini.empty()) {
-    int n = MultiByteToWideChar(CP_UTF8, 0, ini.c_str(), -1, nullptr, 0);
-    std::wstring w(size_t(n > 0 ? n - 1 : 0), L'\0');
-    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, ini.c_str(), -1, &w[0], n);
-    return w;
-  }
-  // VODKA's launcher records it: %APPDATA%\app.skuza.vodka\launcher-config.json, "gameDir".
+  if (!ini.empty()) return wide(ini);
   wchar_t buf[1024];
-  if (GetEnvironmentVariableW(L"APPDATA", buf, 1024)) {
-    std::wstring cfg = std::wstring(buf) + L"\\app.skuza.vodka\\launcher-config.json";
-    HANDLE h = CreateFileW(cfg.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
-      char text[16384];
-      DWORD got = 0;
-      ReadFile(h, text, sizeof(text) - 1, &got, nullptr);
-      CloseHandle(h);
-      text[got] = 0;
-      if (const char *k = strstr(text, "\"gameDir\"")) {
-        const char *q = strchr(k + 9, '"');
-        std::string dir;
-        for (const char *c = q ? q + 1 : nullptr; c && *c && *c != '"'; ++c) {
-          if (*c == '\\' && c[1]) ++c; // JSON escape
-          dir += *c;
-        }
-        int n = MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0);
-        std::wstring w(size_t(n > 0 ? n - 1 : 0), L'\0');
-        if (n > 1) MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, &w[0], n);
-        if (hasRpf(w)) return w;
-      }
+  // Tequila tells its game process.
+  DWORD n = GetEnvironmentVariableW(L"LARP_GAME_DIR", buf, 1024);
+  if (n && n < 1024 && hasRpf(buf)) return buf;
+  // The launchers record it: %APPDATA%\<launcher>\launcher-config.json, "gameDir".
+  n = GetEnvironmentVariableW(L"APPDATA", buf, 1024);
+  if (n && n < 1024)
+    for (const wchar_t *launcher : {L"app.skuza.vodka", L"app.tequila.launcher"}) {
+      std::wstring dir = recordedFolder(std::wstring(buf) + L"\\" + launcher + L"\\launcher-config.json");
+      if (hasRpf(dir)) return dir;
     }
-  }
   if (HMODULE m = GetModuleHandleW(L"game_scarlett_master.exe"))
     if (GetModuleFileNameW(m, buf, 1024)) {
       std::wstring d = dirOf(buf);
