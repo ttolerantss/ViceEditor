@@ -1,5 +1,6 @@
 // ViceEditor - tests for a session in the game (see trials.h).
 #include "trials.h"
+#include "facehook.h"
 #include "facetrack.h"
 #include "game.h"
 #include "input.h"
@@ -7,7 +8,6 @@
 #include "paths.h"
 #include "posehook.h"
 #include "recorder.h"
-#include "vise.h"
 #include "vui.h"
 
 #include <windows.h>
@@ -18,8 +18,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-
-const vise_host_api_v1 *viseHost();
 
 namespace ve::trials {
 namespace {
@@ -210,13 +208,6 @@ void onCloth(uint8_t *job) { // from posehook's cloth detour
   }
 }
 
-// The job around the pose pass: +0x28 frame, +0x30 pose state, +0x40 component + 0xB0.
-constexpr uint64_t kPoseJobRva = 0x048AB3F0u;
-constexpr uint8_t kPoseJobBytes[16] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0x41, 0x40, 0x48};
-using PoseJobFn = uint64_t (*)(uint8_t *job);
-PoseJobFn g_poseJob = nullptr;
-vise_handle_t g_poseJobHook{};
-
 void readPoseJob(uint8_t *job) {
   __try {
     float *frame = at<float *>(job, 0x28);
@@ -232,9 +223,8 @@ void readPoseJob(uint8_t *job) {
     g_faceFault.store(true);
   }
 }
-uint64_t poseJobDetour(uint8_t *job) {
-  if (job && !g_faceFault.load(std::memory_order_relaxed)) readPoseJob(job);
-  return g_poseJob(job);
+void onPose(uint8_t *job) {
+  if (!g_faceFault.load(std::memory_order_relaxed)) readPoseJob(job);
 }
 
 int g_faceStep = 0, g_said = -1;
@@ -245,6 +235,7 @@ void endFace(const char *why) {
   g_inCloth = g_inPose = false;
   for (Face &f : g_faces) f.state = 0;
   pose::tapCloth(nullptr);
+  face::tapPose(nullptr);
   g_faceStep = 0;
   game::log("test: face: %s%s", why, g_faceFault ? "; it hit bad memory and is off until the game restarts" : "");
 }
@@ -284,6 +275,7 @@ void face() {
       if (i < who.size()) f.state = pose::stateOf(who[i]);
     }
     pose::tapCloth(&onCloth);
+    face::tapPose(&onPose);
     game::log("test: face: started; %zu people", who.size());
     g_faceStep = 1;
     g_faceAt = now;
@@ -343,14 +335,6 @@ void face() {
   }
 }
 
-bool same(uintptr_t where, const uint8_t *bytes, size_t n) {
-  __try {
-    return memcmp(reinterpret_cast<const void *>(where), bytes, n) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
-  }
-}
-
 } // namespace
 
 void init() {
@@ -359,19 +343,7 @@ void init() {
   if (g_blastOn) game::log("test: blast is on: Ctrl+Shift+B in the game");
   if (!g_faceOn) return;
   game::log("test: face is on: Ctrl+Shift+N in the game");
-  const vise_host_api_v1 *host = viseHost();
-  const uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
-  if (!host || host->abi_minor < 6 || !host->register_hook || !base || !same(base + kPoseJobRva, kPoseJobBytes, 16))
-    return game::log("test: face: the pose step isn't where it should be; only the cloth step is tried");
-  vise_hook_desc_v1 d{};
-  d.size = sizeof(d);
-  d.target_rva = kPoseJobRva;
-  d.detour = reinterpret_cast<void *>(&poseJobDetour);
-  d.original = reinterpret_cast<void **>(&g_poseJob);
-  d.expected = kPoseJobBytes;
-  d.expected_len = sizeof(kPoseJobBytes);
-  const vise_status_t st = host->register_hook(host->ctx, &d, &g_poseJobHook);
-  game::log("test: face: pose step %s", st == VISE_OK ? "hooked" : vise_status_name(st));
+  if (!face::installPoseStep()) game::log("test: face: only the cloth step is tried");
 }
 
 void tick() {

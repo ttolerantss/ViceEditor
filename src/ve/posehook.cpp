@@ -1,5 +1,6 @@
 // ViceEditor - full-skeleton pose capture and playback (see posehook.h).
 #include "posehook.h"
+#include "facehook.h"
 #include "game.h"
 #include "posematch.h"
 #include "vise.h"
@@ -352,6 +353,7 @@ std::atomic<void (*)(uint8_t *)> g_tap{nullptr};
 
 uint64_t clothDetour(uint8_t *job) {
   if (auto tap = g_tap.load(std::memory_order_acquire); tap && job) tap(job);
+  if (job) face::onCloth(job);
   if (job && g_used.load(std::memory_order_acquire) > 0 && !g_disabled.load(std::memory_order_relaxed) &&
       !g_clothOff.load(std::memory_order_relaxed))
     feedCloth(job);
@@ -395,6 +397,7 @@ int take(uint64_t state, int mode) {
       s.state.store(state, std::memory_order_release);
       s.mode.store(mode, std::memory_order_release);
       g_used.fetch_add(1);
+      face::bind(i, state, mode == Drive);
       return i;
     }
   }
@@ -405,6 +408,7 @@ void release(int slot) {
   if (slot < 0 || slot >= kSlots) return;
   Slot &s = g_slots[slot];
   if (s.mode.load() <= Free) return;
+  face::unbind(slot);
   s.mode.store(Free, std::memory_order_release);
   s.state.store(0, std::memory_order_release);
   g_used.fetch_sub(1);

@@ -46,6 +46,8 @@ const Item kSettings[] = {
     {"WheelDust", "1", "Dust, dirt, sand, grass and spray thrown up by the tires, by the ground they are on (1 on, 0 off)"},
     {"TyreMarkWidth", "24", "Tyre marks from sliding wheels: their width in cm (0 = none)"},
     {"BoneSizes", "1", "Play back the recorded sizes of muscles and clothes (1 on, 0 off)"},
+    {"RecordFaces", "1", "Record how faces move (1 on, 0 off)"},
+    {"PlayFaces", "1", "Play back recorded faces (1 on, 0 off)"},
     {"FirstPersonArms", "1", "Put the arms back to the shoulders in clips recorded in first person (1 on, 0 as recorded)"},
     {"StandInPeds", "24", "Most people shown per clip. Lower it if playback is slow"},
     {"StandInAnimals", "12", "Most animals shown per clip, counted apart from people"},

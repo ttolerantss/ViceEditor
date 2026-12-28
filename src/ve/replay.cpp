@@ -9,6 +9,7 @@
 #include "posehook.h"
 #include "wheels.h"
 #include "climb.h"
+#include "facehook.h"
 #include "shots.h"
 #include "ground.h"
 #include "smoke.h"
@@ -1694,6 +1695,8 @@ void remakeMissing(Stage &st, void (*progress)(float)) {
 void deactivate(Stage &st) {
   Entity player = game::playerPed();
   if (&st == cur()) game::log("replay: %s", pose::describe().c_str());
+  if (&st == cur() && st.clip && face::playing())
+    game::log("replay: %zu recorded faces in this clip%s; %s", st.clip->faces.size(), st.clip->faces.empty() ? " (faces are recorded since 0.1.5-test8)" : "", face::describe().c_str());
   for (Actor &a : st.actors) {
     if (a.poseSlot >= 0) pose::undrive(a.poseSlot);
     a.poseSlot = -1;
@@ -2244,6 +2247,10 @@ void apply(float t, bool playing) {
   };
   auto drivePose = [&](Actor &a, const Blend &b) {
     if (a.poseSlot < 0) return;
+    if (face::playing() && !clip.faces.empty()) {
+      static face::Now s_face;
+      if (face::at(clip.faces, uint16_t(a.id), t, s_face)) face::set(a.poseSlot, s_face);
+    }
     if (b.pa && b.pb && !b.pa->bones.empty()) {
       const PoseLayout *la = clip.layoutAt(a.id, b.ta), *lb = clip.layoutAt(a.id, b.tb);
       if (la != lb) pose = b.k < 0.5f ? *b.pa : *b.pb; // put together anew between the two: no mixing them

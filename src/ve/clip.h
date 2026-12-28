@@ -24,6 +24,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "facedata.h"
 #include <cstring>
 #include <vector>
 
@@ -207,6 +208,7 @@ struct Clip {
   std::vector<PedLook> looks;              // per entity id: what a ped wore
   std::vector<ClipEvent> events;           // EVT1, in time order
   std::vector<PoseLayout> layouts;         // PLY1, in time order
+  std::vector<face::Track> faces;          // FAC1 (RecordFaces)
   bool loaded = false;
 
   // The latest event of this kind / entity at or before t (null if none).
@@ -240,6 +242,8 @@ public:
   void setLook(uint32_t id, const PedLook &look);
   void addEvent(const ClipEvent &e) { m_events.push_back(e); }
   void addLayout(PoseLayout l) { m_layouts.push_back(std::move(l)); }
+  void addFace(uint16_t entity, float t, const face::Now &now) { m_faces.add(entity, t, now); }
+  const std::vector<face::Track> &faceTracks() const { return m_faces.tracks(); }
   bool close(float duration); // writes the entity table, patches the header
   bool isOpen() const { return m_file != nullptr; }
   uint32_t frames() const { return m_header.frameCount; }
@@ -252,6 +256,7 @@ private:
   std::vector<PedLook> m_looks;
   std::vector<ClipEvent> m_events;
   std::vector<PoseLayout> m_layouts;
+  face::Recorder m_faces;
   std::vector<uint8_t> m_buf;
 };
 

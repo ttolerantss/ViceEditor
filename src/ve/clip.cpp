@@ -43,6 +43,7 @@ bool ClipWriter::open(const std::string &path, const ClipHeader &h) {
   m_mods.clear();
   m_looks.clear();
   m_layouts.clear();
+  m_faces.clear();
   m_events.clear(); // was missing: every clip after the first carried the earlier clips' events
   setvbuf(f, nullptr, _IOFBF, 1 << 20);
   fwrite(&m_header, sizeof(m_header), 1, f);
@@ -148,7 +149,8 @@ bool ClipWriter::close(float duration) {
   uint32_t withLooks = 0;
   for (const auto &l : m_looks) withLooks += !l.items.empty() || l.outfit;
   uint32_t zero = 0;
-  bool events = !m_events.empty() || !m_layouts.empty();
+  const std::vector<uint8_t> faces = m_faces.tracks().empty() ? std::vector<uint8_t>() : face::write(m_faces.tracks());
+  bool events = !m_events.empty() || !m_layouts.empty() || !faces.empty();
   if ((withLooks || events) && !withMods) { // keep the block order: VMD1 (maybe empty), PLK1, EVT1
     fwrite("VMD1", 1, 4, f);
     fwrite(&zero, 4, 1, f);
@@ -176,7 +178,7 @@ bool ClipWriter::close(float duration) {
     fwrite(&n, 4, 1, f);
     fwrite(m_events.data(), sizeof(ClipEvent), n, f);
   }
-  if (!m_layouts.empty()) {
+  if (!m_layouts.empty() || !faces.empty()) {
     uint32_t n = uint32_t(m_layouts.size());
     fwrite("PLY1", 1, 4, f);
     fwrite(&n, 4, 1, f);
@@ -187,6 +189,12 @@ bool ClipWriter::close(float duration) {
       fwrite(&g, 4, 1, f);
       fwrite(l.groups.data(), sizeof(PoseGroup), g, f);
     }
+  }
+  if (!faces.empty()) { // last: older versions stop reading before it
+    uint32_t n = uint32_t(faces.size());
+    fwrite("FAC1", 1, 4, f);
+    fwrite(&n, 4, 1, f);
+    fwrite(faces.data(), 1, n, f);
   }
   _fseeki64(f, 0, SEEK_SET);
   fwrite(&m_header, sizeof(m_header), 1, f);
@@ -319,7 +327,7 @@ bool loadClip(const std::string &path, Clip &out, bool headerOnly) {
           for (size_t i = 1; i < out.events.size(); ++i)
             if (out.events[i].t < out.events[i - 1].t - 0.5f) own = i;
           if (own) out.events.erase(out.events.begin(), out.events.begin() + ptrdiff_t(own));
-          if (fread(tag, 1, 4, f) == 4 && memcmp(tag, "PLY1", 4) == 0 && fread(&count, 4, 1, f) == 1)
+          if (fread(tag, 1, 4, f) == 4 && memcmp(tag, "PLY1", 4) == 0 && fread(&count, 4, 1, f) == 1) {
             for (uint32_t i = 0; i < count && i < 0x100000; ++i) {
               PoseLayout l;
               uint32_t n = 0;
@@ -328,6 +336,16 @@ bool loadClip(const std::string &path, Clip &out, bool headerOnly) {
               if (n && fread(l.groups.data(), sizeof(PoseGroup), n, f) != n) break;
               out.layouts.push_back(std::move(l));
             }
+            if (!headerOnly && fread(tag, 1, 4, f) == 4 && memcmp(tag, "FAC1", 4) == 0 && fread(&count, 4, 1, f) == 1 && count < (512u << 20)) {
+              std::vector<uint8_t> body;
+              const int64_t here = _ftelli64(f);
+              _fseeki64(f, 0, SEEK_END);
+              const int64_t left = _ftelli64(f) - here;
+              _fseeki64(f, here, SEEK_SET);
+              if (int64_t(count) <= left) body.resize(count);
+              if (!body.empty() && fread(body.data(), 1, count, f) == count) face::read(body.data(), count, out.faces);
+            }
+          }
         }
       }
     }

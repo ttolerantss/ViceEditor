@@ -7,6 +7,7 @@
 #include "blasts.h"
 #include "capture.h"
 #include "clip.h"
+#include "facehook.h"
 #include "gameui.h"
 #include "input.h"
 #include "nat.h"
@@ -525,6 +526,10 @@ void sample() {
         pose.sizes.clear();
         ++t.staleSamples;
       }
+      if (face::recording() && !t.animal && t.poseSlot >= 0) {
+        static face::Now s_face;
+        if (face::latest(t.poseSlot, s_face)) g_writer.addFace(uint16_t(t.id), g_time, s_face);
+      }
       // No new pose for half a second: the ped's pose state may not have
       // existed yet when it was first seen, or moved (vehicles, cutscenes,
       // the player's model swaps). Look it up again; the player first.
@@ -730,6 +735,11 @@ void stop() {
   game::log("recorder: %d cars noticed from farther off", g_further);
   game::log("recorder: %d bullets seen to land", g_impacts);
   game::log("recorder: %d explosions", g_blasts);
+  if (face::recording()) {
+    size_t moving = 0;
+    for (const face::Track &k : g_writer.faceTracks()) moving += k.t.size() > 2;
+    game::log("recorder: %zu faces recorded, %zu of them moving; %s", g_writer.faceTracks().size(), moving, face::describe().c_str());
+  }
   g_lateLooks = g_fuller = g_further = g_impacts = g_blasts = 0;
   game::log("clip saved: %s, %u frames, %.2f s", g_path.c_str(), frames, g_time);
 }
