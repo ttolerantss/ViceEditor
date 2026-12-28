@@ -79,14 +79,15 @@ It doesn't capture video. It records what happened: where everyone was, how they
 
 ## Requirements
 
-- A legal copy of **GTA VI** (version 1.0.2.1), running on VODKA with **[VISE](https://github.com/letilav0/VISE) 0.9.5 or later**. Vice Editor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
+- A legal copy of **GTA VI** (version 1.0.2.1), running on VODKA or [Tequila](https://github.com/recompdev/tequila) with **[VISE](https://github.com/letilav0/VISE) 0.9.5 or later**. Vice Editor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
+- **On Tequila:** recording, playback and exporting have worked on its Classic version, with a test build of 0.1.5. Release 0.1.4 hasn't been tried there. Support for Tequila's native version is written but not tested in the game yet.
 - **ffmpeg.exe** for every video format. PNG sequence works without it. Vice Editor doesn't ship ffmpeg: put `ffmpeg.exe` in `ViceEditor\`, put it on PATH, or set `FfmpegPath=` in `ViceEditor.ini`.
 
 ## Install
 
-1. Install [VISE](https://github.com/letilav0/VISE) for VODKA if you haven't already.
+1. Install [VISE](https://github.com/letilav0/VISE) for your launcher if you haven't already.
 2. Download `ViceEditor.asi` from the [latest release](https://github.com/ttolerantss/ViceEditor/releases/latest).
-3. Close the game, then drag `ViceEditor.asi` into VODKA's `plugins` folder. To get there, paste `%LOCALAPPDATA%\VODKA\plugins` into File Explorer's address bar.
+3. Close the game, then drag `ViceEditor.asi` into VODKA's `plugins` folder. To get there, paste `%LOCALAPPDATA%\VODKA\plugins` into File Explorer's address bar. For Tequila, use the `plugins` folder next to `tequila-launcher.exe`.
 4. Start the game. Vice Editor makes a `ViceEditor` folder next to the plugin, with your settings file, clips and projects. There is no installer or script to run.
 5. To export video, put `ffmpeg.exe` in that `ViceEditor` folder.
 
