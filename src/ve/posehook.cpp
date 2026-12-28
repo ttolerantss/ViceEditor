@@ -44,6 +44,7 @@ constexpr uint8_t kRecordsOfPrologue[16] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 
 constexpr size_t kGroupCountOffset = 0x14, kGroupArrayOffset = 0x18, kGroupBoneCountOffset = 0x6C;
 // A group's bones: 0x50 bytes each, rest rotation +0x00, rest position +0x10, rest scale +0x20.
 constexpr size_t kGroupBonesOffset = 0x28, kBoneStride = 0x50;
+constexpr size_t kBoneName = 0x30; // -> its name
 constexpr uint32_t kMaxGroups = 64;
 constexpr size_t kMaxFrameFloats = 65536;
 
@@ -471,6 +472,54 @@ uint64_t stateOf(const Entity &ped) {
   if (!g_installed || !ped.valid()) return 0;
   const uint64_t handle[2] = {ped.a, ped.b};
   return resolve(handle);
+}
+
+namespace {
+// SEH only.
+bool readArms(const uint8_t *state, uint32_t *key, arms::Skeleton *out) {
+  __try {
+    const uint32_t groups = *reinterpret_cast<const uint32_t *>(state + kGroupCountOffset);
+    if (!groups || groups > kMaxGroups) return false;
+    static PoseGroup s_groups[kMaxGroups]; // script thread only
+    readGroups(state, s_groups);
+    const uintptr_t *ptrs = reinterpret_cast<const uintptr_t *>(state + kGroupArrayOffset);
+    for (uint32_t g = 0; g < groups; ++g) {
+      const uint32_t n = s_groups[g].bones;
+      const uint8_t *bones = *reinterpret_cast<const uint8_t *const *>(ptrs[g] + kGroupBonesOffset);
+      if (!bones || n < 8 || n > kMaxPoseBones) continue;
+      int found = 0;
+      for (uint32_t i = 0; i < n && found < 8; ++i) {
+        const uint8_t *b = bones + size_t(i) * kBoneStride;
+        const char *name = *reinterpret_cast<const char *const *>(b + kBoneName);
+        if (!name || name[0] != 'S') continue;
+        for (int side = 0; side < 2; ++side)
+          for (int k = 0; k < 4; ++k) {
+            if (out->arm[side].bone[k] >= 0 || strcmp(name, arms::kNames[side][k]) != 0) continue;
+            const float *v = reinterpret_cast<const float *>(b);
+            out->arm[side].bone[k] = int(i);
+            out->arm[side].rest[k] = {{v[0], v[1], v[2], v[3]}, {v[4], v[5], v[6]}};
+            ++found;
+          }
+      }
+      if (found == 8) {
+        *key = s_groups[g].key;
+        return true;
+      }
+      for (arms::Arm &a : out->arm)
+        for (int &b : a.bone) b = -1;
+    }
+    return false;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+} // namespace
+
+arms::Skeleton armsOf(uint64_t state, uint32_t *key) {
+  arms::Skeleton s;
+  *key = 0;
+  s.known = state && readArms(reinterpret_cast<const uint8_t *>(state), key, &s);
+  return s;
 }
 
 int watch(uint64_t state) { return active() ? take(state, Watch) : -1; }

@@ -36,6 +36,9 @@
 // profile) the game blends the interface itself and this finds nothing.
 // HudHideMode bits: 1 hashes, 2 screen-image draws, 4 VODKA's plane,
 // 8 the same plane by emptying the view it is read through (default 12).
+// Tequila does the same with two views a draw (128 in all), and only bit 8 finds
+// it there. With frame generation on an SDR display its scene and interface can't
+// be told apart, and the interface stays.
 #pragma once
 #include <cstdint>
 #include <string>

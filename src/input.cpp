@@ -209,10 +209,24 @@ bool fromRunner(const void *caller) {
   return reinterpret_cast<uintptr_t>(caller) - s_base < s_size;
 }
 
+// Another mod can have put a jump of its own over SDL's exports (seen in Tequila).
+// Then that mod's function calls us, and who called the export is one step up.
+const BYTE *g_sdlExport[2] = {nullptr, nullptr};
+bool detoured(int i) { return g_sdlExport[i] && *g_sdlExport[i] == 0xE9; }
+bool forRunner(const void *caller, int i) {
+  if (fromRunner(caller)) return true;
+  if (!detoured(i)) return false;
+  void *up[8];
+  const USHORT n = CaptureStackBackTrace(0, 8, up, nullptr);
+  for (USHORT k = 0; k + 1 < n; ++k)
+    if (up[k] == caller) return fromRunner(up[k + 1]);
+  return false;
+}
+
 bool __cdecl SdlButtonHook(void *pad, int button) {
   const void *caller = _ReturnAddress(); // SDL's export only jumps here, so it is whoever called that
   const bool down = g_sdlButton.load()(pad, button);
-  if (!down || !blocking(kBlockPad) || !fromRunner(caller)) return down;
+  if (!down || !blocking(kBlockPad) || !forRunner(caller, 0)) return down;
   if (!blocking(kBlockMenu) && (button == 4 || button == 6)) return down; // Back, Start
   if (!g_sdlBlocked.exchange(true)) game::log("input: pad kept from the game, through SDL (first time)");
   return false;
@@ -220,17 +234,44 @@ bool __cdecl SdlButtonHook(void *pad, int button) {
 SHORT __cdecl SdlAxisHook(void *pad, int axis) {
   const void *caller = _ReturnAddress();
   const SHORT v = g_sdlAxis.load()(pad, axis);
-  return v && blocking(kBlockPad) && fromRunner(caller) ? SHORT(0) : v;
+  return v && blocking(kBlockPad) && forRunner(caller, 1) ? SHORT(0) : v;
+}
+
+// The first bytes of an export as they are in the DLL's own file.
+bool bytesOnDisk(HMODULE dll, const BYTE *at, BYTE *out, DWORD n) {
+  const BYTE *base = reinterpret_cast<const BYTE *>(dll);
+  const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + reinterpret_cast<const IMAGE_DOS_HEADER *>(base)->e_lfanew);
+  const IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
+  const DWORD rva = DWORD(at - base);
+  for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++s) {
+    if (rva < s->VirtualAddress || rva - s->VirtualAddress + n > s->SizeOfRawData) continue;
+    wchar_t path[MAX_PATH * 2];
+    const DWORD len = GetModuleFileNameW(dll, path, DWORD(sizeof(path) / sizeof(path[0])));
+    if (!len || len >= sizeof(path) / sizeof(path[0])) return false;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER to;
+    to.QuadPart = LONGLONG(s->PointerToRawData) + (rva - s->VirtualAddress);
+    DWORD got = 0;
+    const bool ok = SetFilePointerEx(f, to, nullptr, FILE_BEGIN) && ReadFile(f, out, n, &got, nullptr) && got == n;
+    CloseHandle(f);
+    return ok;
+  }
+  return false;
 }
 
 // The pointer an export jumps through (jmp [rip+x], with or without a REX prefix), or null.
 void **sdlSlot(HMODULE sdl, const char *name) {
   const BYTE *f = reinterpret_cast<const BYTE *>(GetProcAddress(sdl, name));
   if (!f) return nullptr;
-  if (*f == 0x48) ++f;
-  if (f[0] != 0xFF || f[1] != 0x25) return nullptr;
+  BYTE code[7];
+  memcpy(code, f, sizeof(code));
+  if (code[0] == 0xE9 && !bytesOnDisk(sdl, f, code, sizeof(code))) return nullptr; // another mod's jump
+  const BYTE *c = code;
+  if (*c == 0x48) ++c, ++f;
+  if (c[0] != 0xFF || c[1] != 0x25) return nullptr;
   int32_t rel = 0;
-  memcpy(&rel, f + 2, sizeof(rel));
+  memcpy(&rel, c + 2, sizeof(rel));
   BYTE *at = const_cast<BYTE *>(f) + 6 + rel;
   MODULEINFO mi{};
   if (!GetModuleInformation(GetCurrentProcess(), sdl, &mi, sizeof(mi))) return nullptr;
@@ -259,11 +300,13 @@ void hookSdlPad() {
     game::log("input: SDL's pad functions aren't as expected; a pad read through SDL can't be kept from the game");
     return;
   }
+  g_sdlExport[0] = reinterpret_cast<const BYTE *>(GetProcAddress(sdl, "SDL_GetGamepadButton"));
+  g_sdlExport[1] = reinterpret_cast<const BYTE *>(GetProcAddress(sdl, "SDL_GetGamepadAxis"));
   g_sdlButton = reinterpret_cast<SdlButton>(*button);
   g_sdlAxis = reinterpret_cast<SdlAxis>(*axis);
   InterlockedExchangePointer(button, reinterpret_cast<void *>(&SdlButtonHook));
   InterlockedExchangePointer(axis, reinterpret_cast<void *>(&SdlAxisHook));
-  game::log("input: the runner's SDL pad reads are watched (pad blocking)");
+  game::log("input: the runner's SDL pad reads are watched (pad blocking)%s", detoured(0) || detoured(1) ? "; another mod sits in front of them" : "");
 }
 
 // ReShade's overlay state comes from reshade_link.cpp (registered there with the official add-on headers).

@@ -19,6 +19,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "arms.h"
 #include "clip.h"
 #include "types.h"
 
@@ -31,6 +32,10 @@ bool active();
 
 // Script thread: a ped's pose state (what the pass gets in rcx), or 0.
 uint64_t stateOf(const Entity &ped);
+
+// Script thread: the arms of the skeleton with this state, bones counted from the
+// start of its group; key is that group's (PoseGroup::key). known = false: not found.
+arms::Skeleton armsOf(uint64_t state, uint32_t *key);
 
 // Capture: watch a state; latest() copies its newest pose (false if none yet).
 // A busy street has 50 people in the recorder's sight; with 32 the rest had no movement.

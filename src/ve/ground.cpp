@@ -17,7 +17,6 @@ namespace {
 
 struct Func { uint64_t rva; uint8_t bytes[16]; };
 constexpr Func kVehicleFromHandle = {0x00D35050u, {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x76, 0x22, 0x70, 0xFF, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48}};
-constexpr Func kModelOf = {0x04DA3250u, {0x48, 0x85, 0xC9, 0x74, 0x1E, 0x48, 0x8B, 0x01, 0x48, 0x8D, 0x15, 0xB1, 0xFB, 0x97, 0x00, 0x48}};
 constexpr Func kLooksOf = {0x0525A3B0u, {0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8D, 0x74, 0x24, 0x2C, 0x48, 0x89, 0xCA, 0x48, 0x89, 0xF1}};
 constexpr Func kEffectsOf = {0x00959CB0u, {0x56, 0x85, 0xC9, 0x74, 0x5D, 0x0F, 0xB7, 0x15, 0xB4, 0x38, 0x4D, 0x09, 0x48, 0x85, 0xD2, 0x74}};
 constexpr Func kTireOf = {0x0049B830u, {0x56, 0x85, 0xC9, 0x74, 0x5D, 0x0F, 0xB7, 0x15, 0x4C, 0x1D, 0x99, 0x09, 0x48, 0x85, 0xD2, 0x74}};
@@ -70,7 +69,7 @@ bool ready() {
   g_tried = true;
   if (paths::iniInt("WheelDust", 1) != 1) return false;
   const uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
-  for (const Func *f : {&kVehicleFromHandle, &kModelOf, &kLooksOf, &kEffectsOf, &kTireOf, &kRecordFor, &kWetness})
+  for (const Func *f : {&kVehicleFromHandle, &kLooksOf, &kEffectsOf, &kTireOf, &kRecordFor, &kWetness})
     if (!base || !same(base + f->rva, f->bytes)) {
       game::log("dust: this game build differs from 1.0.2.1 at %llX; tires throw up no dust in clips", (unsigned long long)f->rva);
       return false;
@@ -93,8 +92,8 @@ struct Tire { uint32_t kind = 0; float range = 1.f, slip = 1.f, roll = 1.f; };
 int tireOf(const uint64_t *handle, Tire *out) {
   __try {
     const uint8_t *veh = reinterpret_cast<PtrOfPtr>(g_base + kVehicleFromHandle.rva)(handle);
-    const uint8_t *model = veh ? reinterpret_cast<PtrOfPtr>(g_base + kModelOf.rva)(veh) : nullptr;
-    const uint8_t *looks = model ? reinterpret_cast<PtrOfPtr>(g_base + kLooksOf.rva)(model) : nullptr;
+    // It wants the vehicle itself: its model info (+0x20) and its variation (+0x9C).
+    const uint8_t *looks = veh ? reinterpret_cast<PtrOfPtr>(g_base + kLooksOf.rva)(veh) : nullptr;
     const uint8_t *fx = looks ? reinterpret_cast<PtrOfKey>(g_base + kEffectsOf.rva)(*reinterpret_cast<const uint32_t *>(looks + kLooksEffects)) : nullptr;
     const uint8_t *tire = fx ? reinterpret_cast<PtrOfKey>(g_base + kTireOf.rva)(*reinterpret_cast<const uint32_t *>(fx)) : nullptr;
     if (!tire) return 0;

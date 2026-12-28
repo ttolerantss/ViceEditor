@@ -36,6 +36,9 @@ struct Actor {
   bool lost = false;      // gone, and couldn't be made again
   int poseSlot = -1;      // driven only while its clip is active
   uint64_t poseState = 0; // the pose state that slot drives
+  uint64_t armsState = 0; // the one arms were read from
+  uint32_t armsKey = 0;   // the bone group they are in
+  arms::Skeleton arms;    // the player: put back to the shoulders after first person
   int poseCheck = 0;      // ticks until it is looked up again
   bool slides = false;    // peds: walked about, but no movement was recorded: not shown
   ULONGLONG engineAt = 0; // vehicles: when the engine was last switched
@@ -2209,6 +2212,36 @@ void apply(float t, bool playing) {
   constexpr float kBeyond = 3.f; // seconds a passing car is carried on past what was recorded
   static const bool s_seatedPoses = paths::iniInt("SeatedPoses", 1) == 1;
   static const bool s_sizes = paths::iniInt("BoneSizes", 1) == 1;
+  static const bool s_arms = paths::iniInt("FirstPersonArms", 1) == 1;
+  // Recorded in first person, the arms are off the shoulders (arms.h).
+  auto fixArms = [&](Actor &a) {
+    if (!s_arms || a.kind != EntityKind::Player) return;
+    if (a.armsState != a.poseState) {
+      a.arms = pose::armsOf(a.poseState, &a.armsKey);
+      a.armsState = a.poseState;
+      static int s_logged = 0;
+      if (s_logged++ < 5) game::log("replay: the player's arms %s", a.arms.known ? "found in the skeleton" : "not found in the skeleton; first person stays as recorded");
+    }
+    if (!a.arms.known) return;
+    arms::Skeleton sk = a.arms;
+    int first = 0;
+    if (!pose.groups.empty()) {
+      bool in = false;
+      for (const PoseGroup &g : pose.groups) {
+        if ((in = g.key == a.armsKey)) break;
+        first += int(g.bones);
+      }
+      if (!in) return;
+    }
+    for (arms::Arm &arm : sk.arm)
+      for (int &bone : arm.bone) bone += first;
+    float gap = 0.f;
+    static bool s_said = false;
+    if (arms::fix(pose, sk, &gap) && !s_said) {
+      s_said = true;
+      game::log("replay: first person had the arms %.0f cm off the shoulders at %.2f s; put back (first time)", gap * 100.f, t);
+    }
+  };
   auto drivePose = [&](Actor &a, const Blend &b) {
     if (a.poseSlot < 0) return;
     if (b.pa && b.pb && !b.pa->bones.empty()) {
@@ -2219,11 +2252,13 @@ void apply(float t, bool playing) {
       if (la) pose.groups = la->groups;
       else pose.groups.clear();
       if (!s_sizes) pose.sizes.clear();
+      fixArms(a);
       pose::setPose(a.poseSlot, pose);
     } else if (const PoseFrame *held = poseBefore(clip, a.id, t)) {
       pose = *held; // clips recorded before poses were held
       if (const PoseLayout *l = clip.layoutAt(a.id, t)) pose.groups = l->groups;
       if (!s_sizes) pose.sizes.clear();
+      fixArms(a);
       pose::setPose(a.poseSlot, pose);
     }
   };

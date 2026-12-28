@@ -106,6 +106,9 @@ std::atomic<uint32_t> g_planePipes{0}, g_planeDraws{0}, g_planeSkipped{0}, g_set
 std::atomic<uint32_t> g_planeOpaque{0}, g_planeBlanked{0};
 // The descriptors VODKA's plane pass views its planes through (mode 8).
 std::atomic<SIZE_T> g_planeViews{0}, g_planeViewsEnd{0};
+std::atomic<uint32_t> g_planePair{1}; // views a draw has there: 1, or 2 (Tequila: the plane, then the scene)
+std::atomic<uint32_t> g_planeStep{1};
+std::atomic<uint32_t> g_sinceDeep{1000}, g_planeKept{0}; // see interfaceView
 std::string g_status = "not installed";
 
 // Every pipeline: CRC32 of its pixel shader and whether render target 0 blends.
@@ -118,6 +121,7 @@ struct PipeInfo {
   bool blend = false;
   bool hasPs = false;
   bool plane = false; // VODKA's own shader that lays the interface plane over the scene
+  bool graded = false; // Tequila's: the scene itself, made ready for an HDR display
   bool lit = false;   // the same, but it mixes with the scene itself (HDR at 4K), unblended
 };
 SRWLOCK g_pipeLock = SRWLOCK_INIT;
@@ -173,6 +177,14 @@ bool isPlaneShader(const D3D12_SHADER_BYTECODE *ps, bool *lit = nullptr) {
   if (lit) *lit = has("scene");
   return true;
 }
+// Tequila's RenoDX HDR reads the scene through the same views as the interface.
+bool isGradedShader(const D3D12_SHADER_BYTECODE *ps) {
+  if (!ps || !ps->pShaderBytecode || ps->BytecodeLength < 32 || ps->BytecodeLength > 16384) return false;
+  const char *b = static_cast<const char *>(ps->pShaderBytecode), *e = b + ps->BytecodeLength;
+  if (memcmp(b, "DXBC", 4) != 0) return false;
+  auto has = [&](const char *s) { return std::search(b, e, s, s + strlen(s) + 1) != e; };
+  return has("paper_white_nits") && has("peak_nits") && has("plane") && !has("stretch");
+}
 // Bounded counters: enough to tell in the log that a hook runs, without
 // every recording thread fighting over one cache line.
 void tick(std::atomic<uint32_t> &c) {
@@ -187,7 +199,9 @@ void note(void *obj, const D3D12_SHADER_BYTECODE *ps, bool blend) {
   pi.blend = blend;
   pi.plane = isPlaneShader(ps, &pi.lit);
   if (pi.plane) g_planePipes.fetch_add(1, std::memory_order_relaxed);
-  if (pi.plane && !blend) g_planeOpaque.fetch_add(1);
+  pi.graded = !pi.plane && isGradedShader(ps);
+  // These draw the scene through the views the interface has too.
+  if ((pi.plane && !blend && !pi.lit) || pi.graded) g_planeOpaque.fetch_add(1);
   g_pipes.fetch_add(1, std::memory_order_relaxed);
   if (pi.hasPs && std::find(g_hudCrcs.begin(), g_hudCrcs.end(), pi.crc) != g_hudCrcs.end())
     g_hudPipes.fetch_add(1, std::memory_order_relaxed);
@@ -479,6 +493,7 @@ void STDMETHODCALLTYPE hkNativeSrv(ID3D12Device *dev, ID3D12Resource *res, const
 // root signature (one view, 2 constants - 3 since 0.9.0 - and 1 sampler) and then a 64-view heap on
 // the same thread, and writes a view of the interface there for each draw. An
 // empty view in its place reads as transparent, so the scene shows through.
+// Tequila's has 128: two views a draw, the interface and then the scene under it.
 thread_local bool tl_planeRoot = false;
 HRESULT STDMETHODCALLTYPE hkCreateRootSig(ID3D12Device *dev, UINT node, const void *blob, SIZE_T size, REFIID riid, void **out) {
   HRESULT hr = g_createRootSig(dev, node, blob, size, riid, out);
@@ -497,22 +512,49 @@ HRESULT STDMETHODCALLTYPE hkCreateRootSig(ID3D12Device *dev, UINT node, const vo
 HRESULT STDMETHODCALLTYPE hkCreateHeap(ID3D12Device *dev, const D3D12_DESCRIPTOR_HEAP_DESC *d, REFIID riid, void **out) {
   HRESULT hr = g_createHeap(dev, d, riid, out);
   if (tl_planeRoot && SUCCEEDED(hr) && out && *out && d && d->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV &&
-      d->NumDescriptors == 64 && (d->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)) {
+      (d->NumDescriptors == 64 || d->NumDescriptors == 128) && (d->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)) {
     SIZE_T at = static_cast<ID3D12DescriptorHeap *>(*out)->GetCPUDescriptorHandleForHeapStart().ptr;
+    const UINT step = dev->GetDescriptorHandleIncrementSize(d->Type);
+    g_planeViewsEnd.store(0); // none, while the rest is written
+    g_planeStep.store(step);
+    g_planePair.store(d->NumDescriptors / 64);
     g_planeViews.store(at);
-    g_planeViewsEnd.store(at + SIZE_T(64) * dev->GetDescriptorHandleIncrementSize(d->Type));
+    g_planeViewsEnd.store(at + SIZE_T(d->NumDescriptors) * step);
   }
   tl_planeRoot = false;
   return hr;
 }
+// Is what this view shows the interface? As long as the pass has only pipelines
+// that lay it over the scene: yes. Once it has one that draws the scene itself
+// (frame generation, RenoDX HDR) a view alone doesn't say which. VODKA: left to
+// the draw hook. On Tequila that one doesn't see the draws; there the interface
+// has 8 bits a color, and on an HDR display the scene has more: with scenes like
+// that passing through, 8 bits is the interface. Otherwise it stays on screen,
+// better than a black picture.
+bool interfaceView(const D3D12_SHADER_RESOURCE_VIEW_DESC &d, uint32_t pair) {
+  if (!g_planeOpaque.load()) return true;
+  if (pair != 2) return false;
+  switch (d.Format) {
+  case DXGI_FORMAT_R8G8B8A8_UNORM:
+  case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+  case DXGI_FORMAT_B8G8R8A8_UNORM:
+  case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+    if (g_sinceDeep.fetch_add(1) < 32) return true;
+    g_planeKept.fetch_add(1, std::memory_order_relaxed);
+    return false;
+  default: g_sinceDeep.store(0); return false;
+  }
+}
 void STDMETHODCALLTYPE hkCreateSrv(ID3D12Device *dev, ID3D12Resource *res, const D3D12_SHADER_RESOURCE_VIEW_DESC *d,
                                    D3D12_CPU_DESCRIPTOR_HANDLE h) {
-  // Once the pass has made an unblended pipeline it also draws the scene (frame
-  // generation), and a view alone doesn't say which: leave it to the draw hook.
-  if (h.ptr < g_planeViewsEnd.load(std::memory_order_relaxed) && h.ptr >= g_planeViews.load(std::memory_order_relaxed) &&
-      (g_mode & 8) && g_hide.load(std::memory_order_relaxed) && d && res && !g_planeOpaque.load()) {
-    g_planeBlanked.fetch_add(1, std::memory_order_relaxed);
-    res = nullptr;
+  if (h.ptr < g_planeViewsEnd.load(std::memory_order_acquire) && h.ptr >= g_planeViews.load(std::memory_order_relaxed) &&
+      (g_mode & 8) && g_hide.load(std::memory_order_relaxed) && d && res) {
+    const uint32_t pair = g_planePair.load(std::memory_order_relaxed);
+    const SIZE_T slot = (h.ptr - g_planeViews.load(std::memory_order_relaxed)) / g_planeStep.load(std::memory_order_relaxed);
+    if (slot % pair == 0 && interfaceView(*d, pair)) {
+      g_planeBlanked.fetch_add(1, std::memory_order_relaxed);
+      res = nullptr;
+    }
   }
   g_createSrv(dev, res, d, h);
 }
@@ -629,11 +671,11 @@ std::string status() {
   ReleaseSRWLockShared(&g_rtvLock);
   snprintf(buf, sizeof(buf),
            "%s; mode %d; %u pipelines seen, %u match a HUD shader; %zu screen images known, %u draws into them; "
-           "%u interface draws skipped; VODKA interface plane: %u pipelines, %u draws, %u skipped, views %s, %u blanked; list hooks: "
+           "%u interface draws skipped; interface plane: %u pipelines, %u draws, %u skipped, views %s (%u a draw), %u blanked, %u left as they may be the scene; list hooks: "
            "%u kinds of list, %u+ pipeline sets, %u+ draws",
            g_status.c_str(), g_mode, g_pipes.load(), g_hudPipes.load(), backs, g_backDraws.load(), g_skipped.load(),
            g_planePipes.load(), g_planeDraws.load(), g_planeSkipped.load(),
-           g_planeViewsEnd.load() ? "found" : "not found", g_planeBlanked.load(), g_listTables.load(), g_setPsoCalls.load(), g_drawCalls.load());
+           g_planeViewsEnd.load() ? "found" : "not found", g_planePair.load(), g_planeBlanked.load(), g_planeKept.load(), g_listTables.load(), g_setPsoCalls.load(), g_drawCalls.load());
   std::string out = buf;
   // The shaders drawing into the screen image, most used first: where the HUD is.
   std::vector<std::pair<uint64_t, uint32_t>> seen;
