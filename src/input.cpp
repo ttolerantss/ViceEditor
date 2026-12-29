@@ -321,6 +321,20 @@ unsigned buttonBit(WPARAM wp, const MSLLHOOKSTRUCT *m, bool &down) {
   return 0;
 }
 
+// Real screen pixels, whatever the display scaling. The mouse hook is always told
+// those, but the launchers aren't scaling aware: at 125% or 150% GetCursorPos
+// would answer in smaller units, and every move look like a jump to the lower
+// right (the camera spun, facing the ground).
+struct RealPixels {
+  DPI_AWARENESS_CONTEXT was = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  ~RealPixels() { if (was) SetThreadDpiAwarenessContext(was); }
+};
+
+bool cursorAt(POINT &p) {
+  RealPixels real;
+  return GetCursorPos(&p) != FALSE;
+}
+
 LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
   if (code == HC_ACTION) {
     const MSLLHOOKSTRUCT *m = reinterpret_cast<const MSLLHOOKSTRUCT *>(lp);
@@ -329,7 +343,7 @@ LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
     bool down = false;
     if (wp == WM_MOUSEMOVE && cursorActive()) {
       POINT cur;
-      if (GetCursorPos(&cur) && !(m->pt.x == g_setX.load() && m->pt.y == g_setY.load())) {
+      if (cursorAt(cur) && !(m->pt.x == g_setX.load() && m->pt.y == g_setY.load())) {
         long x = g_curX.load() + m->pt.x - cur.x, y = g_curY.load() + m->pt.y - cur.y;
         long w = g_curW.load(), h = g_curH.load();
         g_curX = x < 0 ? 0 : (x >= w ? w - 1 : x);
@@ -350,7 +364,7 @@ LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
       // Counted for the camera below, then kept from the game.
       if (g_capture.load() && wp == WM_MOUSEMOVE) {
         POINT cur;
-        if (GetCursorPos(&cur)) {
+        if (cursorAt(cur)) {
           long dx = m->pt.x - cur.x, dy = m->pt.y - cur.y;
           if (!(m->pt.x == g_setX.load() && m->pt.y == g_setY.load()) && (dx || dy)) {
             g_mx += dx;
@@ -369,7 +383,7 @@ LRESULT CALLBACK MouseProc(int code, WPARAM wp, LPARAM lp) {
     if (wp == WM_MOUSEMOVE && !(m->flags & LLMHF_INJECTED)) {
       // The hook runs before the cursor moves: GetCursorPos is the old spot.
       POINT cur;
-      if (GetCursorPos(&cur)) {
+      if (cursorAt(cur)) {
         long dx = m->pt.x - cur.x, dy = m->pt.y - cur.y;
         // Our own SetCursorPos recentring must not count as motion.
         if (!(m->pt.x == g_setX.load() && m->pt.y == g_setY.load()) && (dx || dy)) {
@@ -581,6 +595,7 @@ void beginFrame() {
   if (g_capture.load() && foreground()) {
     HWND fg = GetForegroundWindow();
     RECT rc;
+    RealPixels real;
     if (GetClientRect(fg, &rc)) {
       POINT c{(rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2};
       ClientToScreen(fg, &c);
@@ -637,6 +652,7 @@ float mouseDY() { return g_dy; }
 int mouseWheel() { return g_dw / WHEEL_DELTA; }
 void cursorFrame(bool want) {
   RECT rc;
+  RealPixels real;
   if (want && foreground() && GetClientRect(GetForegroundWindow(), &rc) && rc.right > 0 && rc.bottom > 0) {
     if (!g_curW.load()) {
       g_curX = rc.right / 2;
