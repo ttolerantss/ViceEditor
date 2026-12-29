@@ -73,14 +73,16 @@ It doesn't capture video. It records what happened: where everyone was, how they
 - In the editor, a crossfade holds the last picture of the clip that ends. Exports blend both clips moving.
 - Only the people and vehicles nearest to you are recorded and played back. Traffic farther off can appear late or be missing.
 - Clips recorded before clothes were saved play back with people in other outfits.
-- Explosions are saved with new clips but don't play back yet. Facial animation isn't in yet.
+- Explosions are saved with new clips but don't play back yet.
+- Faces are recorded and played back from 0.1.5 on, but nobody has seen it work in the game yet. Clips recorded before 0.1.5 keep still faces.
+- Placed lights and their lamps can be seen and moved, but in our last test they didn't light up the scene.
 - Animals may play back in another coat than the one recorded.
 - Lighting, a radio for each clip, cloth movement, breaking windows, doors, burnout smoke, tire marks, and dust and dirt from the wheels are the newest parts, and still being tested in the game.
 
 ## Requirements
 
 - A legal copy of **GTA VI** (version 1.0.2.1), running on VODKA or [Tequila](https://github.com/recompdev/tequila) with **[VISE](https://github.com/letilav0/VISE) 0.9.5 or later**. Vice Editor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
-- **On Tequila:** recording, playback and exporting have worked on its Classic version, with a test build of 0.1.5. Release 0.1.4 hasn't been tried there. Support for Tequila's native version is written but not tested in the game yet.
+- **On Tequila:** recording, playback and exporting have worked on its Classic version, with a test build of 0.1.5. The finished 0.1.5 hasn't been tried there yet, and 0.1.4 wasn't made for Tequila. Support for Tequila's native version is written but not tested in the game yet.
 - **ffmpeg.exe** for every video format. PNG sequence works without it. Vice Editor doesn't ship ffmpeg: put `ffmpeg.exe` in `ViceEditor\`, put it on PATH, or set `FfmpegPath=` in `ViceEditor.ini`.
 
 ## Install
