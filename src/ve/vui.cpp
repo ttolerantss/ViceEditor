@@ -7,9 +7,17 @@
 #include "vise.h"
 
 #include <windows.h>
+#ifdef _WIN32
 #include <d2d1.h>
 #include <dwrite_3.h>
 #include <wincodec.h>
+#else
+#include "linux/platform.h"
+#include "stb_image.h"
+#include "stb_truetype.h"
+#include <memory>
+extern "C" const uint8_t veIconSheet[], veIconSheetEnd[]; // linux/icons.S
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -57,6 +65,7 @@ constexpr float kIconH = 176.f;
 std::vector<uint8_t> g_sheet; // RGBA, straight alpha; read once at the start
 UINT g_sheetW = 0, g_sheetH = 0;
 
+#ifdef _WIN32
 template <class T> void drop(T *&p) {
   if (p) p->Release();
   p = nullptr;
@@ -123,6 +132,8 @@ void loadSheet() {
   if (SUCCEEDED(co)) CoUninitialize();
 }
 
+#endif // _WIN32
+
 std::wstring wide(const std::string &s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), int(s.size()), nullptr, 0);
   std::wstring w(size_t(n > 0 ? n : 0), L'\0');
@@ -137,6 +148,9 @@ const char *kFile[int(Font::Count)] = {"gta_art_deco_regular.ttf", "gta_art_deco
 // Tracking per face, in em (typography.md: body -0.2/-0.1, condensed +0.5..+1.1 at 4K).
 const float kTracking[int(Font::Count)] = {-0.002f, -0.002f, 0.012f, 0.012f, 0.0f, 0.0f};
 
+#ifndef _WIN32
+#include "linux/vui_linux.inc"
+#else
 std::mutex g_fontLock; // DirectWrite objects below
 IDWriteFactory5 *g_dw = nullptr;
 // One collection per face, asked for by the family / weight / style / stretch
@@ -571,8 +585,6 @@ void VISE_CALL onHud(void *, const vise_draw_api_v1 *d) {
   }
 }
 
-void push(Prim p) { g_build.push_back(std::move(p)); }
-
 // ---- Layered-window backend ----------------------------------------------------
 // A click-through, topmost, layered window over the game window (the approach
 // of Simple Camera's / ViceHook's overlay, MIT), painted with Direct2D into a
@@ -813,6 +825,10 @@ DWORD WINAPI windowThread(void *) {
   }
 }
 
+#endif // _WIN32
+
+void push(Prim p) { g_build.push_back(std::move(p)); }
+
 } // namespace
 
 // ---- Setup -----------------------------------------------------------------
@@ -824,7 +840,9 @@ bool init() {
     loadFonts();
   }
   loadSheet();
+#ifdef _WIN32
   g_useWindow = paths::iniInt("UiBackend", 0) != 1;
+#endif
   if (g_useWindow.load()) {
     g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (HANDLE t = CreateThread(nullptr, 0, windowThread, nullptr, 0, nullptr)) CloseHandle(t);
@@ -853,6 +871,9 @@ bool fontsLoaded() { return g_anyFace; }
 // ---- Frame -----------------------------------------------------------------
 void beginFrame() { g_build.clear(); }
 void endFrame() {
+#ifndef _WIN32
+  lnx::drawToasts();
+#endif
   {
     std::lock_guard<std::mutex> lock(g_listLock);
     g_ready.swap(g_build);

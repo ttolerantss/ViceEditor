@@ -307,6 +307,13 @@ static void ride(int target, bool playing) {
   static const bool s_on = paths::iniInt("RideWithTarget", 1) == 1;
   camdrive::setExact(target >= 0);
   if (target < 0 || !playing || g_hold || !s_on) return;
+#ifndef _WIN32
+  // Not on Linux. The game takes every change of an attached camera's offset for a cut (0x322B840 sets the
+  // camera's cut bits), and following, it changes on every frame: PengVIn's frame generation went off, the
+  // upscaler began anew each frame, and things flickered and left trails (12-31). Attached or not, the
+  // picture was taken from exactly where we had asked.
+  return;
+#endif
   Entity e = replay::actorOf(uint32_t(target));
   if (!nat::exists(e)) return;
   if (nat::inAnyVehicle(e)) {
@@ -354,7 +361,25 @@ camtrack::Pose show(float t, bool playing, bool freeCam) {
   // People and cars in more detail farther off, where speed doesn't matter.
   static const float s_detail = paths::iniFloat("DetailScale", 2.f);
   if ((g_hold || !playing) && s_detail > 1.f) nat::lodScaleThisFrame(fminf(s_detail, 4.f));
+  // How far the one followed went on by itself since it was placed (for the log below).
+  static Entity s_placed;
+  static Vector3 s_placedAt{};
+  float strayed = -1.f;
+  if (playing && nat::exists(s_placed)) {
+    const Vector3 n = nat::coords(s_placed);
+    strayed = sqrtf((n.x - s_placedAt.x) * (n.x - s_placedAt.x) + (n.y - s_placedAt.y) * (n.y - s_placedAt.y) + (n.z - s_placedAt.z) * (n.z - s_placedAt.z));
+  }
+  s_placed = Entity{};
   replay::apply(t, playing);
+  if (playing) {
+    const int on = boundTo(pc, t, !freeCam && !pc.keys.empty());
+    Entity e = on >= 0 ? replay::actorOf(uint32_t(on)) : Entity{};
+    if (nat::exists(e) && nat::inAnyVehicle(e)) e = nat::vehicleOf(e);
+    if (nat::exists(e)) {
+      s_placed = e;
+      s_placedAt = nat::coords(e);
+    }
+  }
   const Clip &clip = *g_clip;
   if (pc.hour < 0 || pc.weather < 0) // the clock and weather as they were at this moment of the recording
     if (const ClipEvent *w = clip.eventAt(kEvWorld, 0xFFFF, t)) {
@@ -453,6 +478,25 @@ camtrack::Pose show(float t, bool playing, bool freeCam) {
     pose.s.fov = g_CamFOV;
     pose.s.roll = r;
   }
+  // Now and then while it plays: where the camera should have been, and where the game drew it from.
+  static Vector3 s_asked{};
+  static bool s_was = false;
+  static ULONGLONG s_sayAt = 0;
+  static int s_said = 0;
+  if (playing && s_was && !g_hold && s_said < 60 && GetTickCount64() >= s_sayAt) {
+    s_sayAt = GetTickCount64() + 500;
+    ++s_said;
+    const int on = boundTo(pc, t, keyed);
+    const Vector3 r = CAM::GET_FINAL_RENDERED_CAM_COORD();
+    Vector3 tp{};
+    float th = 0;
+    if (on >= 0) replay::targetPose(uint32_t(on), t, tp, th);
+    game::log("camera: playing t %.2f, %s, with %d at %.1f %.1f %.1f; asked %.1f %.1f %.1f, drawn from %.1f %.1f %.1f; it went on %.2f m by itself in %.0f ms", t,
+              keyed ? "keyframes" : "no keyframes", on, tp.x, tp.y, tp.z, s_asked.x, s_asked.y, s_asked.z, r.x, r.y, r.z, strayed,
+              game::tickWallDt() * 1000.f);
+  }
+  s_asked = pose.pos;
+  s_was = playing;
   nat::focusAt(pose.pos); // stream the world around the camera wherever it is
   effects::apply(pose.s, FreeCam_Handle());
   camtrack::drawLights(pc, t, pose);

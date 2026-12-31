@@ -5,7 +5,11 @@
 #include "paths.h"
 
 #include <windows.h>
+#ifdef _WIN32
 #include <wincodec.h>
+#else
+#include "stb_image_write.h"
+#endif
 
 #include <algorithm>
 #include <thread>
@@ -25,10 +29,12 @@ struct Seen {
 };
 std::unordered_map<std::string, Seen> g_seen;
 
+#ifdef _WIN32
 template <class T> void release(T *&p) {
   if (p) p->Release();
   p = nullptr;
 }
+#endif
 
 } // namespace
 
@@ -72,9 +78,10 @@ std::vector<uint8_t> shrink(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_
 
 bool writeJpeg(const std::string &file, const std::vector<uint8_t> &bgr, uint32_t w, uint32_t h) {
   if (bgr.size() < size_t(w) * h * 3 || !w) return false;
-  const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   // Written beside it first: the menus never read half a picture.
   const std::string part = file + ".part";
+#ifdef _WIN32
+  const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   wchar_t name[MAX_PATH * 2] = L"";
   MultiByteToWideChar(CP_ACP, 0, part.c_str(), -1, name, MAX_PATH * 2);
   IWICImagingFactory *f = nullptr;
@@ -95,6 +102,14 @@ bool writeJpeg(const std::string &file, const std::vector<uint8_t> &bgr, uint32_
   release(st);
   release(f);
   if (SUCCEEDED(co)) CoUninitialize();
+#else
+  std::vector<uint8_t> rgb(bgr.begin(), bgr.begin() + long(size_t(w) * h * 3));
+  for (size_t i = 0; i + 2 < rgb.size(); i += 3) std::swap(rgb[i], rgb[i + 2]);
+  FILE *f = fopen(part.c_str(), "wb");
+  bool ok = f && stbi_write_jpg_to_func([](void *to, void *p, int n) { fwrite(p, 1, size_t(n), static_cast<FILE *>(to)); }, f, int(w), int(h), 3,
+                                        rgb.data(), 90);
+  if (f) ok = !ferror(f) && ok, ok = fclose(f) == 0 && ok;
+#endif
   if (ok) ok = MoveFileExA(part.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
   if (!ok) DeleteFileA(part.c_str());
   return ok;

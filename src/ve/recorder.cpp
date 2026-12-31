@@ -29,7 +29,7 @@
 namespace ve::recorder {
 namespace {
 
-// RecordKey and RecordPadCombo are in binds.cpp: F5, RB + D-pad Right. L3 + R3 is the
+// RecordKey and RecordPadCombo are in binds.cpp: F5 (F12 on Linux), RB + D-pad Right. L3 + R3 is the
 // game's special ability, LB + RB clashes too, and RB + D-pad Left opens VISE's menu.
 int g_padHoldMs = 600;         // RecordPadHoldMs
 float g_rate = 30.0f;          // RecordRate

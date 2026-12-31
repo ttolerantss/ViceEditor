@@ -12,6 +12,9 @@
 #include "vise/game_ui.hpp"
 
 #include <windows.h>
+#ifndef _WIN32
+#include "linux/pengvin.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -43,6 +46,7 @@ bool has(size_t offsetEnd) { return g_uiReady && g_ui.size >= offsetEnd; }
 std::atomic<uint32_t> g_ticks{0};
 
 void pressEsc() {
+#ifdef _WIN32
   INPUT in{};
   in.type = INPUT_KEYBOARD;
   in.ki.wVk = VK_ESCAPE;
@@ -51,6 +55,13 @@ void pressEsc() {
   Sleep(90); // held for a few game frames: a same-instant down/up is never seen
   in.ki.dwFlags = KEYEVENTF_KEYUP;
   SendInput(1, &in, sizeof(INPUT));
+#else // only PengVIn's VISE has a pause menu row on Linux
+  for (bool down : {true, false})
+    if (const pengvin_host_api_t *h = lnx::pv::host()) {
+      h->input_ext.inject_key(h->input_ext.ctx, VK_ESCAPE, down);
+      Sleep(90);
+    }
+#endif
 }
 
 // Leave the pause menu the way Photo Studio does: as soon as the row is picked.
@@ -118,10 +129,12 @@ void registerPauseEntry() {
 } // namespace
 
 void init() {
+#ifdef _WIN32
   using GetFn = int(VISE_CALL *)(void *, uint32_t);
   HMODULE core = GetModuleHandleW(L"vise_core.dll");
   GetFn get = core ? reinterpret_cast<GetFn>(GetProcAddress(core, "vise_core_get_gameui_api")) : nullptr;
   if (get && get(&g_ui, sizeof(g_ui)) && g_ui.available && g_ui.version >= 1) g_uiReady = true;
+#endif
   hostLog("gameui: native UI table %s", g_uiReady ? "found" : "not found (drawn prompt instead)");
   registerPauseEntry();
 }

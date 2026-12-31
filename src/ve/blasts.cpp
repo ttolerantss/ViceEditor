@@ -1,5 +1,7 @@
 // ViceEditor - explosions while recording (see blasts.h).
 #include "blasts.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "game.h"
 #include "paths.h"
 
@@ -24,7 +26,7 @@ constexpr int kSlots = 32, kOrdinary = 16; // the first 16; then the directed on
 constexpr size_t kOwner = 0x08, kWhat = 0x10, kOn = 0x20, kPos = 0x60, kDir = 0x70, kScale = 0x10EC, kDepth = 0x1108,
                  kNoEffects = 0x1122, kInAir = 0x1123, kWentOff = 0x1131, kEffect = 0x1830, kStamp = 0x1A68;
 
-using ObjectFn = uint8_t *(*)(const uint64_t *handle16);
+using ObjectFn = uint8_t *(GAME_ABI *)(const uint64_t *handle16);
 ObjectFn g_object = nullptr;
 uint8_t *const *g_list = nullptr;
 bool g_tried = false;
@@ -32,9 +34,9 @@ int g_faults = 0;
 struct Seen { uint64_t at = 0; uint32_t stamp = 0; } g_seen[kSlots];
 
 bool same(uintptr_t at, const uint8_t *bytes, size_t n) {
-  __try {
+  VE_TRY {
     return memcmp(reinterpret_cast<const void *>(at), bytes, n) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -59,7 +61,7 @@ bool ready() {
 
 // One slot. SEH only: no objects with destructors. 1 = went off just now, -1 = fault.
 int look(int slot, Seen &seen, Blast *b) {
-  __try {
+  VE_TRY {
     const uint8_t *x = g_list[slot];
     if (!x) {
       seen = Seen();
@@ -83,15 +85,15 @@ int look(int slot, Seen &seen, Blast *b) {
     b->what = *reinterpret_cast<const uint64_t *>(x + kWhat);
     b->on = *reinterpret_cast<const uint64_t *>(x + kOn);
     return 1;
-  } __except (EXCEPTION_EXECUTE_HANDLER) { // removed by the game as we read it
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) { // removed by the game as we read it
     return -1;
   }
 }
 
 uint64_t resolve(const uint64_t *handle) {
-  __try {
+  VE_TRY {
     return uint64_t(g_object(handle));
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return 0;
   }
 }

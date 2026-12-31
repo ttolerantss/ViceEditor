@@ -1,0 +1,8 @@
+name = "Vice Editor"
+version = "0.1.5"
+author = "ttolerantss (PengVIn port)"
+description = "Record your game, then direct it: clips, keyframed cameras, looks, and video export with FFmpeg."
+library = "libvice_editor.so"
+requires = ["vise"]
+abi = "1.6"
+enabled = false

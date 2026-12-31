@@ -1,5 +1,7 @@
 // ViceEditor - the game's radio (see radio.h).
 #include "radio.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "game.h"
 
 #include <cmath>
@@ -21,9 +23,9 @@ constexpr Fn kHasText = {0x01CD5270u, {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30,
 constexpr uint32_t kTextRva = 0x0375D280u;
 
 bool same(uintptr_t base, const Fn &f) {
-  __try {
+  VE_TRY {
     return memcmp(reinterpret_cast<const void *>(base + f.rva), f.bytes, 16) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -39,16 +41,16 @@ bool tracksKnown() {
 
 // SEH only.
 bool readTrack(uintptr_t b, uint32_t station, double *at, double *length) {
-  __try {
+  VE_TRY {
     void *radio = *reinterpret_cast<void **>(b + kRadioRva);
     if (!radio) return false;
-    void *st = reinterpret_cast<void *(*)(void *, uint32_t)>(b + kStation.rva)(radio, station);
-    void *track = st ? reinterpret_cast<void *(*)(void *)>(b + kTrack.rva)(st) : nullptr;
+    void *st = reinterpret_cast<void *(GAME_ABI *)(void *, uint32_t)>(b + kStation.rva)(radio, station);
+    void *track = st ? reinterpret_cast<void *(GAME_ABI *)(void *)>(b + kTrack.rva)(st) : nullptr;
     if (!track) return false;
-    *at = reinterpret_cast<double (*)(void *)>(b + kPlace.rva)(track);
-    *length = reinterpret_cast<double (*)(void *)>(b + kLength.rva)(track);
+    *at = reinterpret_cast<double (GAME_ABI *)(void *)>(b + kPlace.rva)(track);
+    *length = reinterpret_cast<double (GAME_ABI *)(void *)>(b + kLength.rva)(track);
     return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -61,9 +63,9 @@ bool trackOf(uint32_t station, double &at, double &length) {
 }
 
 bool readText(uintptr_t b, uint32_t id, char *out, size_t size) {
-  __try {
+  VE_TRY {
     uint64_t which = 0xFFFFFFFF00000000ull;
-    const char *s = reinterpret_cast<const char *(*)(uint64_t *, uint32_t, bool)>(b + kTextRva)(&which, id, true);
+    const char *s = reinterpret_cast<const char *(GAME_ABI *)(uint64_t *, uint32_t, bool)>(b + kTextRva)(&which, id, true);
     if (!s) return false;
     size_t n = 0;
     for (; n + 1 < size && s[n]; ++n) {
@@ -72,7 +74,7 @@ bool readText(uintptr_t b, uint32_t id, char *out, size_t size) {
     }
     out[n] = 0;
     return n > 0 && n + 1 < size;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }

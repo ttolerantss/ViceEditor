@@ -107,6 +107,28 @@ build.bat
 
 The output is `build\ViceEditor.asi`. `build.bat deploy` also copies it to `%VISE_PLUGINS%`.
 
+### On Linux
+
+`build.sh` makes a native mod, for PengVIn and for [VISE's Linux bundle](https://github.com/letilav0/VISE). It is not for Proton or Wine: those load the Windows `.asi`.
+
+```sh
+./build.sh           # needs clang, pkg-config, and the development files of xcb and libpulse
+./tools/test.sh      # optional: needs Xvfb and xcb-xtest
+```
+
+- **PengVIn** (0.3.2 or later): copy the folder `build/vice-editor` into PengVIn's `mods` folder, and switch on **Vice Editor** and **VISE** under Mods in the launcher. It works on Wayland and X11. Clips, settings and the log are in `mods/.pengvin/data/vice-editor/ViceEditor`.
+- **VISE's Linux bundle**: copy `build/ViceEditor.so` into VISE's `plugins` folder. The game's window has to be on X11 or XWayland, and controllers need read access to `/dev/input`.
+
+**F12** starts and stops recording here, not F5, which PengVIn's Villain Wear mod takes (`RecordKey` in `ViceEditor.ini`). **F6** opens the editor (`EditorKey`); with PengVIn there is also the row in the pause menu.
+
+This version has been tested in PengVIn's and VISE's own code with a stand-in for the game, **but not in the game itself yet**. What is different from Windows:
+
+- Exports use `ffmpeg` from `PATH`. There is no save dialog: files go to `ViceEditor/Exports`, or to `ExportFolder` in the ini.
+- The game's HUD is only hidden by the game's own switches, so parts of it (the minimap, for one) may stay in exports.
+- Sound needs PipeWire or PulseAudio, and deleting clips needs `gio`, which puts them in the trash.
+- With PengVIn it doesn't look for updates: mods have no network there.
+- If an exported frame is one behind, raise `CaptureFrames` (2) in the ini.
+
 ## Controls
 
 These are the defaults. Nearly all of them can be changed in [ViceEditor.ini](#settings-and-keybinds).

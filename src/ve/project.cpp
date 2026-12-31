@@ -188,7 +188,7 @@ bool loadProject(const std::string &path, Project &out) {
     while (*p == ' ') ++p;
     char word[32] = {};
     int used = 0;
-    if (sscanf_s(p, "%31s%n", word, unsigned(sizeof(word)), &used) != 1) continue;
+    if (sscanf(p, "%31s%n", word, &used) != 1) continue;
     const char *rest = p + used;
     while (*rest == ' ') ++rest;
     std::string w = word;

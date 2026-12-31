@@ -6,6 +6,7 @@
 // takes an entity, not a vector), so ViceEditor calls through these wrappers.
 #pragma once
 #include "game.h"
+#include "seh.h"
 #include "nativecaller.h"
 
 #include <cstring>
@@ -63,7 +64,7 @@ inline void indicators(Entity veh, bool left, bool on) { vh::invoke<void>(0x1561
 // array is reclaimed at the next wait: copy it in the same tick.
 // (VISE docs/re-deep/entity-lifecycle-1.0.2.1.md)
 inline uint32_t copyScriptArray(uint64_t arrPtr, Entity *out, uint32_t cap) { // SEH only: no destructors
-  __try {
+  VE_TRY {
     const uint8_t *a = reinterpret_cast<const uint8_t *>(arrPtr);
     uint32_t count = *reinterpret_cast<const uint32_t *>(a + 0x08);
     uint32_t size = *reinterpret_cast<const uint32_t *>(a + 0x10);
@@ -71,7 +72,7 @@ inline uint32_t copyScriptArray(uint64_t arrPtr, Entity *out, uint32_t cap) { //
     if (count > cap) count = cap;
     memcpy(out, a + 0x28, size_t(count) * 0x10);
     return count;
-  } __except (1) {
+  } VE_EXCEPT(1) {
     return 0;
   }
 }
@@ -150,7 +151,7 @@ inline void hideHudThisFrame(bool photoModeFlag) {
 // out[0] must start at 0: a non-zero cell is taken for an array to fill, which
 // is how a first try with a flat buffer crashed the game.
 inline uint32_t copyItemArray(uint64_t arrPtr, uint32_t *out, uint32_t cap) { // SEH only: no destructors
-  __try {
+  VE_TRY {
     const uint8_t *a = reinterpret_cast<const uint8_t *>(arrPtr);
     uint32_t count = *reinterpret_cast<const uint32_t *>(a + 0x08);
     uint32_t size = *reinterpret_cast<const uint32_t *>(a + 0x10);
@@ -158,7 +159,7 @@ inline uint32_t copyItemArray(uint64_t arrPtr, uint32_t *out, uint32_t cap) { //
     if (count > cap) count = cap;
     for (uint32_t i = 0; i < count; ++i) out[i] = *reinterpret_cast<const uint32_t *>(a + 0x28 + size_t(i) * size);
     return count;
-  } __except (1) {
+  } VE_EXCEPT(1) {
     return 0;
   }
 }

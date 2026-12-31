@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace ve::camtrack {
 namespace {
@@ -26,7 +27,10 @@ bool targetFrame(int target, float t, Vector3 &pos, float &heading) {
       if (tg.kind == EntityKind::Player) { id = int(tg.id); break; }
     if (id < 0) return false;
   }
-  return replay::followPose(uint32_t(id), t, pos, heading);
+  // Recorded for only a part of the clip: from its nearest place, or a camera that
+  // goes with it took its few metres' offset for a place in the world.
+  const Clip *c = replay::clip();
+  return c && c->nearestTime(uint32_t(id), t, t) && replay::followPose(uint32_t(id), t, pos, heading);
 }
 
 // Local (x right, y forward, z up) <-> world, by heading only: the camera
@@ -333,6 +337,16 @@ Keyframe capture(const Vector3 &cam, float pitch, float yaw, const Settings &s, 
     break;
   }
   return k;
+}
+
+Keyframe inMode(const Keyframe &k, const Pose &view, CamMode mode, float t) {
+  const Keyframe c = capture(view.pos, view.pitch, view.yaw, view.s, mode, k.target, t);
+  Keyframe out = k;
+  out.mode = c.mode;
+  memcpy(out.pos, c.pos, sizeof(out.pos));
+  memcpy(out.rot, c.rot, sizeof(out.rot));
+  out.s.roll = c.s.roll;
+  return out;
 }
 
 namespace {

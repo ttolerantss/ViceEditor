@@ -5,7 +5,11 @@
 #include "version.h"
 
 #include <windows.h>
+#ifdef _WIN32
 #include <winhttp.h>
+#else
+#include "linux/platform.h"
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -21,7 +25,7 @@ bool parse(std::string s, int v[3]) {
   if (!s.empty() && (s[0] == 'v' || s[0] == 'V')) s.erase(0, 1);
   if (s.size() > 20 || s.find_first_not_of("0123456789.") != std::string::npos) return false; // it is shown on screen
   char extra = 0;
-  return sscanf_s(s.c_str(), "%6d.%6d.%6d%c", &v[0], &v[1], &v[2], &extra, 1u) == 3;
+  return sscanf(s.c_str(), "%6d.%6d.%6d%c", &v[0], &v[1], &v[2], &extra) == 3;
 }
 
 DWORD WINAPI ask(void *self) {
@@ -30,8 +34,10 @@ DWORD WINAPI ask(void *self) {
     std::lock_guard<std::mutex> l(g_lock);
     g_newer = tag[0] == 'v' || tag[0] == 'V' ? tag.substr(1) : tag;
   }
+#ifdef _WIN32
   // The plugin may be unloaded meanwhile: hold it until this thread is out of it.
   if (self) FreeLibraryAndExitThread(static_cast<HMODULE>(self), 0);
+#endif
   return 0;
 }
 
@@ -60,6 +66,12 @@ std::string tagIn(const std::string &json) {
 
 std::string fetchLatest(const wchar_t *path) {
   std::string out;
+#ifndef _WIN32
+  if (lnx::onPengvin()) return out; // no network for mods there, unless they ask for it
+  if (!lnx::run({"curl", "-fsS", "--max-time", "10", "--max-filesize", "65536", "-A", "ViceEditor", "-H", "Accept: application/vnd.github+json",
+                 "https://api.github.com" + lnx::posix(path)}, &out))
+    out.clear();
+#else
   HINTERNET s = WinHttpOpen(L"ViceEditor", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
   if (!s) return out;
   WinHttpSetTimeouts(s, 5000, 5000, 5000, 5000);
@@ -76,6 +88,7 @@ std::string fetchLatest(const wchar_t *path) {
   if (r) WinHttpCloseHandle(r);
   if (c) WinHttpCloseHandle(c);
   WinHttpCloseHandle(s);
+#endif
   return out;
 }
 
@@ -85,10 +98,14 @@ void start() {
   s_asked = true;
   if (paths::iniInt("CheckForUpdates", 1) != 1) return;
   HMODULE self = nullptr;
+#ifdef _WIN32
   GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCSTR>(&ask), &self);
+#endif
   HANDLE t = CreateThread(nullptr, 0, ask, self, 0, nullptr);
   if (t) CloseHandle(t);
+#ifdef _WIN32
   else if (self) FreeLibrary(self);
+#endif
 }
 
 std::string newer() {

@@ -33,6 +33,9 @@ bool evaluate(const ProjectClip &c, float t, Pose &out);
 // the position/rotation are converted into that mode's space.
 Keyframe capture(const Vector3 &camPos, float pitch, float yaw, const Settings &s, CamMode mode, int target, float t);
 
+// A keyframe changed to another mode, showing `view` (where it is, from resolveKey) at time t as before.
+Keyframe inMode(const Keyframe &k, const Pose &view, CamMode mode, float t);
+
 // One keyframe resolved at time t (a Follow key rides with its target).
 bool resolveKey(const Keyframe &k, float t, Pose &out);
 

@@ -16,8 +16,20 @@
 #include "vui.h"
 
 #include <windows.h>
+#ifdef _WIN32
 #include <commdlg.h>
 #include <wincodec.h>
+#else
+#include "linux/platform.h"
+#include "stb_image_write.h"
+#include <cerrno>
+#include <csignal>
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -34,9 +46,22 @@ namespace {
 
 std::wstring widen(const std::string &s);
 
+#ifdef _WIN32
+constexpr char kNoGrab[] = "The frame grab couldn't hook DX12 (see vise.log).";
+constexpr char kNoFrames[] = "The frame grab saw no frames. Frame generation may route around it: turn it off to export.";
+constexpr char kNoFfmpeg[] = "ffmpeg.exe not found: put it in the ViceEditor folder or set FfmpegPath.";
+#else
+constexpr char kNoGrab[] = "The game's window can't be read: it has to run on X11 or XWayland.";
+constexpr char kNoFrames[] = "The X server reported no new frames of the game's window.";
+constexpr char kNoFfmpeg[] = "ffmpeg not found: install it, or set FfmpegPath.";
+#endif
+
 const char *kNames[] = {"MP4 (H.264)", "MP4 (H.265)", "MOV (ProRes 422 HQ)", "WebM (VP9)", "GIF", "PNG Sequence"};
 const char *kExts[] = {"mp4", "mp4", "mov", "webm", "gif", "png"};
 
+#ifndef _WIN32
+#include "linux/exporter_linux.inc"
+#else
 std::string ffmpegPath() {
   std::string p = paths::iniString("FfmpegPath", "");
   if (!p.empty() && paths::exists(p)) return p;
@@ -102,6 +127,8 @@ struct Encoder {
   }
 };
 
+#endif // _WIN32
+
 // audio: a .wav to put under the picture, or empty.
 std::string ffmpegArgs(const Options &o, uint32_t w, uint32_t h, const std::string &out, const std::string &audio) {
   char in[160];
@@ -148,6 +175,7 @@ std::string ffmpegArgs(const Options &o, uint32_t w, uint32_t h, const std::stri
   return a;
 }
 
+#ifdef _WIN32
 // ---- PNG via WIC (no ffmpeg) ------------------------------------------------
 bool writePng(const std::string &path, const uint8_t *rgba, uint32_t w, uint32_t h) {
   HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -205,18 +233,23 @@ DWORD WINAPI dialogThread(void *p) {
   return 0;
 }
 
+#endif // _WIN32
+
 std::wstring widen(const std::string &s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
   std::wstring w(size_t(n > 0 ? n - 1 : 0), L'\0');
   if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
   return w;
 }
+#ifdef _WIN32
 std::string narrow(const std::wstring &w) {
   int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
   std::string s(size_t(n > 0 ? n - 1 : 0), '\0');
   if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, s.data(), n, nullptr, nullptr);
   return s;
 }
+
+#endif
 
 bool cancelPressed() { return input::keyPressed(VK_ESCAPE) || input::padPressed(0x2000 /* B */); }
 
@@ -228,6 +261,10 @@ bool needsFfmpeg(Format f) { return f != Format::PngSequence; }
 bool ffmpegFound() { return !ffmpegPath().empty(); }
 
 bool chooseDestination(const Project &p, const Options &o, std::string &path) {
+#ifndef _WIN32
+  path = freeName(paths::safeFileName(p.name), o.format == Format::PngSequence, formatExt(o.format));
+  return !path.empty();
+#else
   DialogJob job;
   std::wstring ext = widen(formatExt(o.format));
   std::wstring name = widen(formatName(o.format));
@@ -245,6 +282,7 @@ bool chooseDestination(const Project &p, const Options &o, std::string &path) {
   size_t slash = path.find_last_of("\\/");
   if (slash != std::string::npos) paths::iniSet("LastExportFolder", path.substr(0, slash));
   return true;
+#endif
 }
 
 static bool runInner(Project &p, const Options &o, const std::string &path, void (*progress)(int, int, const char *),
@@ -278,13 +316,13 @@ static bool runInner(Project &p, const Options &o, const std::string &path, void
   notice(0, 0, "Preparing");
   // Hooked only now: the frame grab patches the DX12 Present/ExecuteCommandLists
   // that VISE leaves alone for frame generation. Wait for a frame to pass through.
-  if (!capture::install()) return failWith("The frame grab couldn't hook DX12 (see vise.log).");
+  if (!capture::install()) return failWith(kNoGrab);
   for (int i = 0; i < 120 && !capture::ready(); ++i) scriptWait(0);
-  if (!capture::ready()) return failWith("The frame grab saw no frames. Frame generation may route around it: turn it off to export.");
+  if (!capture::ready()) return failWith(kNoFrames);
   std::string ffmpeg;
   if (needsFfmpeg(o.format)) {
     ffmpeg = ffmpegPath();
-    if (ffmpeg.empty()) return failWith("ffmpeg.exe not found: put it in the ViceEditor folder or set FfmpegPath.");
+    if (ffmpeg.empty()) return failWith(kNoFfmpeg);
   }
   // The clips to render.
   std::vector<int> clips;

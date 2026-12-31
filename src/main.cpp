@@ -94,6 +94,19 @@ static void ScriptMain() {
   }
 }
 
+#ifndef _WIN32
+void pluginAttach() { // from VISE's call to start (vise/host_vise.cpp)
+  scriptRegister(nullptr, ScriptMain);
+}
+void pluginDetach() { // the code stays: our threads are in it
+  ve::sound::muteGame(false);
+  ve::music::stop();
+  ve::vui::beginFrame();
+  ve::vui::endFrame();
+  input::cursorFrame(false);
+  input::setStandingBlock(0);
+}
+#else
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
   switch (reason) {
   case DLL_PROCESS_ATTACH:
@@ -114,3 +127,4 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
   }
   return TRUE;
 }
+#endif

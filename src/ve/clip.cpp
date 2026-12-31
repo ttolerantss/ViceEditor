@@ -273,6 +273,25 @@ bool Clip::cameraAt(float t, float pos[3], float rot[3], float &fov) const {
 
 // ---- Reader ---------------------------------------------------------------
 
+bool Clip::nearestTime(uint32_t entity, float t, float &out) const {
+  if (frames.empty()) return false;
+  auto in = [&](size_t f) {
+    for (const Sample &s : frames[f].samples)
+      if (s.entity == entity) return true;
+    return false;
+  };
+  const size_t n = frames.size(), i = frameAt(t);
+  if (in(i) || (i + 1 < n && in(i + 1))) {
+    out = t;
+    return true;
+  }
+  for (size_t d = 1; d < n; ++d) {
+    if (d <= i && in(i - d)) { out = frames[i - d].t; return true; }
+    if (i + 1 + d < n && in(i + 1 + d)) { out = frames[i + 1 + d].t; return true; }
+  }
+  return false;
+}
+
 bool loadClip(const std::string &path, Clip &out, bool headerOnly) {
   out = Clip{};
   out.path = path;

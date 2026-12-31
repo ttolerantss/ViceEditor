@@ -1,5 +1,6 @@
 // ViceEditor - tests for a session in the game (see trials.h).
 #include "trials.h"
+#include "seh.h"
 #include "facehook.h"
 #include "facetrack.h"
 #include "game.h"
@@ -148,7 +149,7 @@ void atFace(uint64_t state, float *frame, const uint8_t *layout, int step) {
   for (Face &f : g_faces) {
     if (!state || f.state.load(std::memory_order_acquire) != state) continue;
     if (f.busy.test_and_set(std::memory_order_acquire)) return;
-    __try {
+    VE_TRY {
       const uint64_t sig = facetrack::signature(layout);
       if (f.layouts && step != f.from && sig != f.signature) { // laid out another way there: leave it
         ++f.odd;
@@ -185,7 +186,7 @@ void atFace(uint64_t state, float *frame, const uint8_t *layout, int step) {
           ++f.wrote[step];
         }
       }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
       g_faceFault.store(true);
     }
     f.busy.clear(std::memory_order_release);
@@ -197,19 +198,19 @@ template <class T> T at(const uint8_t *p, size_t off) { return *reinterpret_cast
 
 void onCloth(uint8_t *job) { // from posehook's cloth detour
   if (g_faceFault.load(std::memory_order_relaxed)) return;
-  __try {
+  VE_TRY {
     float *frame = at<float *>(job, 0x28);
     const uint8_t *layout = at<const uint8_t *>(job, 0x30), *component = at<const uint8_t *>(job, 0x38);
     const uint8_t *a = component ? at<const uint8_t *>(component, 0x98) : nullptr;
     const uint8_t *b = a ? at<const uint8_t *>(a, 0x80) : nullptr;
     if (frame && layout && b) atFace(at<uint64_t>(b, 0x40), frame, layout, 0);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     g_faceFault.store(true);
   }
 }
 
 void readPoseJob(uint8_t *job) {
-  __try {
+  VE_TRY {
     float *frame = at<float *>(job, 0x28);
     const uint64_t state = at<uint64_t>(job, 0x30);
     bool ours = false;
@@ -219,7 +220,7 @@ void readPoseJob(uint8_t *job) {
     const uint8_t *component = inside - 0xB0; // sure it is one: it leads to the same pose state
     const uint8_t *a = at<const uint8_t *>(component, 0x98), *b = a ? at<const uint8_t *>(a, 0x80) : nullptr;
     if (b && at<uint64_t>(b, 0x40) == state) atFace(state, frame, component + 8, 1);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     g_faceFault.store(true);
   }
 }

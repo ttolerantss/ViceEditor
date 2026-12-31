@@ -3,10 +3,14 @@
 #include "paths.h"
 
 #include <windows.h>
+#ifdef _WIN32
 #include <audioclient.h>
 #include <audiopolicy.h>
 #include <audioclientactivationparams.h>
 #include <mmdeviceapi.h>
+#else
+#include "linux/pulse.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -121,6 +125,9 @@ std::shared_ptr<Take> g_take;
 std::atomic<int> g_threads{0};
 std::atomic<bool> g_quit{false};
 
+#ifndef _WIN32
+#include "linux/sound_linux.inc"
+#else
 // Windows hands the loopback client over through a callback on its own thread.
 struct Activated : IActivateAudioInterfaceCompletionHandler, IAgileObject {
   std::atomic<ULONG> refs{1};
@@ -221,6 +228,8 @@ void record(Take &t) {
   if (client) client->Release();
   CloseHandle(ev);
 }
+
+#endif // _WIN32
 
 // The weapon wheel (or anything else that slows the game) is heard while clip
 // time barely moves: its own sounds, and the world slowed down, in chopped-up
@@ -383,6 +392,7 @@ void fill(int16_t *out, UINT32 frames, double lead, double &pos, std::shared_ptr
   }
 }
 
+#ifdef _WIN32
 // Our own playback is a session apart from the game's, so muting that spares it.
 const GUID kSession = {0x6b0f3c52, 0x94d1, 0x4e0b, {0xa7, 0x35, 0x1c, 0x5e, 0x88, 0x2f, 0xd0, 0x41}};
 const wchar_t kSessionText[] = L"6B0F3C52-94D1-4E0B-A735-1C5E882FD041";
@@ -433,6 +443,8 @@ void playLoop() {
     for (int i = 0; i < 40 && !g_quit; ++i) Sleep(50); // don't hammer a missing device
 }
 
+#endif // _WIN32
+
 DWORD WINAPI playThread(void *) {
   HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   playLoop();
@@ -455,6 +467,7 @@ std::shared_ptr<const Pcm> loaded(const std::string &file) {
 std::atomic<bool> g_mute{false}, g_muteUp{false}, g_recover{false};
 std::string muteFlag() { return paths::sub("Temp") + "\\game_muted.flag"; }
 
+#ifdef _WIN32
 // Mutes (or gives back) every sound session of this process but ours, on every
 // device. `all`: give back also those we have no note of. Returns how many changed.
 int setMuted(bool mute, bool all, std::vector<std::wstring> &ours) {
@@ -512,6 +525,8 @@ int setMuted(bool mute, bool all, std::vector<std::wstring> &ours) {
   if (en) en->Release();
   return changed;
 }
+
+#endif // _WIN32
 
 DWORD WINAPI muteThread(void *) {
   HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
