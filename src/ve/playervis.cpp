@@ -1,5 +1,7 @@
 // ViceEditor - showing the player's character again for certain (see playervis.h).
 #include "playervis.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "game.h"
 #include "nat.h"
 
@@ -19,9 +21,9 @@ constexpr uint8_t kRemoveBytes[16] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 
 constexpr uint32_t kNativeReason = 0x48391B87u;
 constexpr int kNativeList = 3, kLists = 8, kMax = 64;
 
-using PedFn = void *(*)(const uint64_t *handle16);
-using RecordFn = uint8_t *(*)(void *ped);
-using RemoveFn = void (*)(uint8_t *lists, int list, uint64_t key);
+using PedFn = void *(GAME_ABI *)(const uint64_t *handle16);
+using RecordFn = uint8_t *(GAME_ABI *)(void *ped);
+using RemoveFn = void (GAME_ABI *)(uint8_t *lists, int list, uint64_t key);
 PedFn g_ped = nullptr;
 RecordFn g_record = nullptr;
 RemoveFn g_remove = nullptr;
@@ -33,9 +35,9 @@ int g_beforeCount = 0;
 bool g_begun = false, g_hid = false;
 
 bool same(uintptr_t at, const uint8_t *bytes) {
-  __try {
+  VE_TRY {
     return memcmp(reinterpret_cast<const void *>(at), bytes, 16) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -56,7 +58,7 @@ bool ready() {
 
 // SEH only in these two: no objects with destructors. -1 = no record or a fault.
 int read(const uint64_t *handle, Entry *out, int cap, uint8_t **lists) {
-  __try {
+  VE_TRY {
     void *ped = g_ped(handle);
     uint8_t *rec = ped ? g_record(ped) : nullptr;
     if (!rec) return -1;
@@ -77,15 +79,15 @@ int read(const uint64_t *handle, Entry *out, int cap, uint8_t **lists) {
         }
     }
     return n;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
 bool remove(uint8_t *lists, uint64_t key) {
-  __try {
+  VE_TRY {
     g_remove(lists, kNativeList, key);
     return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }

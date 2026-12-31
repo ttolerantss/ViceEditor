@@ -13,8 +13,14 @@ namespace ve::binds {
 namespace {
 
 const Def kDefs[] = {
+#ifdef _WIN32
     {Act::Record, "RecordKey", "F5", "RecordPadCombo", "RB+DPadRight", 0, "Start / stop recording (on a controller, hold it)"},
     {Act::OpenEditor, "EditorKey", "None", nullptr, nullptr, 0, "Open the editor without the pause menu"},
+#else // F5 is the wardrobe of Villain Wear, which comes with PengVIn: a mod's hotkey never reaches the others
+    {Act::Record, "RecordKey", "F12", "RecordPadCombo", "RB+DPadRight", 0, "Start / stop recording (on a controller, hold it)"},
+    // VISE's own Linux core has no row on the pause menu.
+    {Act::OpenEditor, "EditorKey", "F6", nullptr, nullptr, 0, "Open the editor"},
+#endif
     {Act::EditCamera, "KeyEditCamera", "F", "PadEditCamera", "None", 1, "Edit Camera on / off (a controller also has A on the first Camera row)"},
     {Act::MoveLight, "KeyMoveLight", "L", "PadMoveLight", "None", 1, "Move Light on / off (a controller also has A on the first Lighting row)"},
     {Act::Play, "KeyPlay", "P", "PadPlay", "X", 1, "Play / pause"},

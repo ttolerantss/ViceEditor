@@ -10,6 +10,7 @@
 //   dword at 0xAB778B0 is set) -> 0x6DF5B80; the byte at 0x98F8278 makes it
 //   ignore script requests. GET_FRAME_TIME returns the float at 0xABBEF4C.
 #include "probe.h"
+#include "seh.h"
 #include "game.h"
 #include <atomic>
 #include <cstring>
@@ -44,10 +45,10 @@ struct Snapshot {
 
 // SEH-guarded copy (no C++ objects in this frame).
 bool ReadRaw(uintptr_t addr, void *out, size_t n) {
-  __try {
+  VE_TRY {
     memcpy(out, reinterpret_cast<const void *>(addr), n);
     return true;
-  } __except (1) {
+  } VE_EXCEPT(1) {
     return false;
   }
 }
@@ -72,10 +73,10 @@ void init() {
 }
 
 bool WriteByte(uintptr_t addr, uint8_t v) {
-  __try {
+  VE_TRY {
     *reinterpret_cast<volatile uint8_t *>(addr) = v;
     return true;
-  } __except (1) {
+  } VE_EXCEPT(1) {
     return false;
   }
 }

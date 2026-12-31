@@ -18,6 +18,7 @@
 //             a named module on every runner), for build checks and the
 //             time-scale probe.
 #include "nat.h"
+#include "seh.h"
 #include <windows.h>
 
 #include <cstdarg>
@@ -31,8 +32,18 @@
 #include "ve/hudhide.h"
 #include "ve/paths.h"
 #include "vise.h"
+#ifndef _WIN32
+#include <dlfcn.h>
+#endif
 
 void hostLog(const char *fmt, ...);
+#ifndef _WIN32
+#include "linux/fiber.h"
+#include "linux/pengvin.h"
+#include "linux/platform.h"
+void pluginAttach(); // main.cpp
+void pluginDetach();
+#endif
 
 namespace {
 
@@ -64,6 +75,7 @@ constexpr uint32_t kImageSize = 184995840u;
 constexpr uint32_t kImageMost = kImageSize + 0x01000000u;
 bool rightSize(uint64_t n) { return n >= kImageSize && n <= kImageMost; }
 
+#ifdef _WIN32
 bool foreground() {
   HWND fg = GetForegroundWindow();
   DWORD pid = 0;
@@ -71,11 +83,13 @@ bool foreground() {
   return fg && pid == GetCurrentProcessId();
 }
 
+#endif
+
 bool copyHeader(const void *at, void *out, size_t n) {
-  __try {
+  VE_TRY {
     memcpy(out, at, n);
     return true;
-  } __except (1) {
+  } VE_EXCEPT(1) {
     return false;
   }
 }
@@ -97,6 +111,28 @@ void findGame() {
       return;
     }
   }
+#ifndef _WIN32
+  if (FILE *f = fopen("/proc/self/maps", "r")) {
+    char line[4600], perm[8];
+    unsigned long from, to;
+    while (!g_gameBase && fgets(line, sizeof(line), f)) {
+      uint8_t hdr[0x400];
+      if (sscanf(line, "%lx-%lx %7s", &from, &to, perm) != 3 || perm[0] != 'r' || to - from < 0x1000) continue;
+      if (!copyHeader(reinterpret_cast<void *>(from), hdr, sizeof(hdr)) || hdr[0] != 'M' || hdr[1] != 'Z') continue;
+      uint32_t at, stamp, size;
+      memcpy(&at, hdr + 0x3C, 4);
+      if (at > 0x400 - 0x108 || memcmp(hdr + at, "PE\0\0", 4) != 0) continue;
+      memcpy(&stamp, hdr + at + 8, 4);
+      memcpy(&size, hdr + at + 24 + 56, 4); // SizeOfImage
+      if (stamp != kStamp || !rightSize(size)) continue;
+      g_gameBase = from;
+      g_gameStamp = stamp;
+      hostLog("game image found at %p (build %u)", reinterpret_cast<void *>(from), stamp);
+    }
+    fclose(f);
+  }
+  if (g_gameBase) return;
+#else
   uint8_t *p = nullptr;
   MEMORY_BASIC_INFORMATION mbi;
   while (VirtualQuery(p, &mbi, sizeof(mbi)) == sizeof(mbi)) {
@@ -122,9 +158,19 @@ void findGame() {
     p = base + mbi.RegionSize;
     if (reinterpret_cast<uintptr_t>(p) >= 0x7FFFFFFF0000ull) break;
   }
+#endif
+#ifndef _WIN32
+  if (const pengvin_host_api_t *p = lnx::pv::host(); p && p->title_timestamp == kStamp && rightSize(p->title_image_size)) {
+    g_gameBase = p->title_base;
+    g_gameStamp = p->title_timestamp;
+    hostLog("game image from PengVIn at %p", reinterpret_cast<void *>(g_gameBase));
+    return;
+  }
+#endif
   hostLog("game image not found: build checks and the time-scale probe are off");
 }
 
+#ifdef _WIN32 // on Linux the input thread sees them itself
 // Keys: transitions since the last tick, while the game is in front.
 void pollKeys() {
   bool fg = foreground();
@@ -141,6 +187,10 @@ void pollKeys() {
   }
 }
 
+#else
+void pollKeys() {}
+#endif
+
 void WINAPI scriptFiberProc(void *) {
   for (;;) {
     if (g_main) g_main();
@@ -150,6 +200,9 @@ void WINAPI scriptFiberProc(void *) {
 
 void VISE_CALL onTick(void *, double) {
   if (!g_host || !g_main) return;
+#ifndef _WIN32
+  const lnx::PlainNumbers plain;
+#endif
   int32_t natives = 0;
   vise_str_view_t cap{"natives", 7};
   if (g_host->query_capability(g_host->ctx, cap, &natives) != VISE_OK || !natives) return;
@@ -330,9 +383,17 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info) {
   info->author = vise_str_view_t{"ViceEditor (Simple Camera by crxhvrd)", 37};
   // Our threads (overlay, input hooks) and the script fiber live in this
   // module: it stays loaded for the life of the process.
+#ifdef _WIN32
   HMODULE self = nullptr;
   GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                      reinterpret_cast<LPCSTR>(&onTick), &self);
+#else
+  Dl_info self{};
+  if (dladdr(reinterpret_cast<void *>(&onTick), &self) && self.dli_fname) dlopen(self.dli_fname, RTLD_NOW | RTLD_NODELETE);
+  const lnx::PlainNumbers plain;
+  lnx::installSehHandler();
+  pluginAttach();
+#endif
   overlayStart();
   hostLog("loaded on VISE (ABI %u.%u)", host->abi_major, host->abi_minor);
   // Before the game makes its pipelines: the HUD shaders are only seen being created.
@@ -346,5 +407,8 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info) {
 VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1 *host) {
   if (!g_host || host != g_host) return;
   host->unregister_tick(host->ctx, g_tick);
+#ifndef _WIN32
+  pluginDetach();
+#endif
   g_host = nullptr;
 }

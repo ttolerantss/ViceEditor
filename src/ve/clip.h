@@ -227,6 +227,8 @@ private:
 public:
 
   float duration() const { return header.duration; }
+  // The time nearest t at which this entity was recorded: t itself when it was there. False if it never was.
+  bool nearestTime(uint32_t entity, float t, float &out) const;
   // Frame index at or before t (clamped).
   size_t frameAt(float t) const;
 };

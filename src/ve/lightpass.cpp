@@ -1,5 +1,7 @@
 // ViceEditor - Photo Studio's lights without photo mode (see lightpass.h).
 #include "lightpass.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "game.h"
 #include "nat.h"
 #include "vise.h"
@@ -37,7 +39,7 @@ constexpr uint8_t kLampCallBytes[16] = {0xE8, 0xB6, 0xE0, 0x72, 0x03, 0x88, 0x44
                                         0x6B, 0xE8, 0x3D, 0x56, 0xE7, 0xFE, 0x84, 0xC0};
 // And one more asker: "is this person lit by the lights?" says no outside photo mode.
 constexpr uint64_t kLitBackRva = 0x02362133u;
-using IsPhotoFn = bool (*)(int state);
+using IsPhotoFn = bool (GAME_ABI *)(int state);
 IsPhotoFn g_isPhoto = nullptr;
 vise_handle_t g_lampHook{};
 uintptr_t g_lampBack = 0, g_litBack = 0;
@@ -60,35 +62,35 @@ constexpr uint8_t kRecordBytes[16] = {0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 
 constexpr uint8_t kRebuildBytes[16] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x31, 0xD2, 0x48, 0x89, 0xCE, 0xE8, 0x01, 0x7B, 0x94, 0xFD, 0x8B};
 constexpr uint8_t kFocusBytes[16] = {0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0xCE, 0xE8, 0x53, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0};
 constexpr uint64_t kNearListRva = 0x0895E2A8u; // owners of lights: x, y, z, radius squared, id
-using RecordFn = uint8_t *(*)(unsigned component);
-using RebuildFn = void (*)(uint8_t *entity);
-using FocusFn = void (*)(float *out);
+using RecordFn = uint8_t *(GAME_ABI *)(unsigned component);
+using RebuildFn = void (GAME_ABI *)(uint8_t *entity);
+using FocusFn = void (GAME_ABI *)(float *out);
 constexpr unsigned kNoHolder = 0x1FFFFu;
 constexpr float kHolderFar = 100.f;
-using DeleteFn = void (*)(unsigned handle);
-using ManagerFn = void (*)(int32_t *manager);
+using DeleteFn = void (GAME_ABI *)(unsigned handle);
+using ManagerFn = void (GAME_ABI *)(int32_t *manager);
 ManagerFn g_begin = nullptr, g_presets = nullptr;
 vise_handle_t g_hook{};
 std::atomic<bool> g_asked{false}, g_live{false};
 bool g_installed = false, g_told = false;
 
 bool same(uintptr_t at, const uint8_t *bytes) {
-  __try {
+  VE_TRY {
     return memcmp(reinterpret_cast<const void *>(at), bytes, 16) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
 
 struct Look { int state; unsigned lights, entity, peds; };
 bool look(uintptr_t base, Look &o) { // SEH only: no destructors
-  __try {
+  VE_TRY {
     const uint8_t *m = *reinterpret_cast<const uint8_t *const *>(base + kManagerPtrRva);
     if (!m) return false;
     o = {*reinterpret_cast<const int *>(m), *reinterpret_cast<const unsigned *>(m + 0x24),
          *reinterpret_cast<const unsigned *>(m + 0x48), *reinterpret_cast<const unsigned *>(m + 0x3C)};
     return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -107,7 +109,7 @@ uint8_t *holderAt(uintptr_t base, unsigned handle) { // null: gone. Call under _
 struct Holder { bool there; float x, y, z; int alpha; };
 Holder holder(uintptr_t base) { // SEH only
   Holder h{};
-  __try {
+  VE_TRY {
     const uint8_t *m = *reinterpret_cast<const uint8_t *const *>(base + kManagerPtrRva);
     const uint8_t *o = m ? holderAt(base, *reinterpret_cast<const unsigned *>(m + 0x48)) : nullptr;
     if (!o) return h;
@@ -115,14 +117,14 @@ Holder holder(uintptr_t base) { // SEH only
     const float *p = reinterpret_cast<const float *>(o + 0x70);
     const int16_t *cell = reinterpret_cast<const int16_t *>(o + 0x7C);
     h = {true, p[0] + cell[0] * 32.f, p[1] + cell[1] * 32.f, p[2], o[0x90]};
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     h.there = false;
   }
   return h;
 }
 
 bool attachAgain(uintptr_t base) { // SEH only
-  __try {
+  VE_TRY {
     uint8_t *m = *reinterpret_cast<uint8_t *const *>(base + kManagerPtrRva);
     const unsigned n = m ? *reinterpret_cast<const unsigned *>(m + 0x24) : 0;
     uint8_t *lights = m ? *reinterpret_cast<uint8_t *const *>(m + 0x28) : nullptr;
@@ -136,14 +138,14 @@ bool attachAgain(uintptr_t base) { // SEH only
     // Each is told from the object's place: have the next update work them out again.
     for (unsigned i = 0; i < n; ++i) lights[i * 0x90 + 0x80] = lights[i * 0x90 + 0x81] = 1;
     return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
 
 struct Lit { int listed; float asked, came, reach; unsigned alpha, state, flags, result; };
 int litNow(uintptr_t base, Lit *out, int max) { // SEH only. Our lights in the scene's list; -1: can't be read
-  __try {
+  VE_TRY {
     const uint8_t *m = *reinterpret_cast<const uint8_t *const *>(base + kManagerPtrRva);
     const uint8_t *own = m ? holderAt(base, *reinterpret_cast<const unsigned *>(m + 0x48)) : nullptr;
     const unsigned count = *reinterpret_cast<const unsigned *>(base + kSceneCountRva);
@@ -161,7 +163,7 @@ int litNow(uintptr_t base, Lit *out, int max) { // SEH only. Our lights in the s
                   *reinterpret_cast<const unsigned *>(l + 0xF8), r[8]};
     }
     return n;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
@@ -175,7 +177,7 @@ struct Chain {
   unsigned scene;              // lights of any kind in the scene's list
 };
 bool chain(uintptr_t base, Chain &o) { // SEH only
-  __try {
+  VE_TRY {
     o = {};
     o.radius = o.focusAway = -1.f;
     const uint8_t *m = *reinterpret_cast<const uint8_t *const *>(base + kManagerPtrRva);
@@ -216,14 +218,14 @@ bool chain(uintptr_t base, Chain &o) { // SEH only
         break;
       }
     return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
 
 // What the game itself does when a light is added to or taken from the object.
 bool rebuild(uintptr_t base) { // SEH only
-  __try {
+  VE_TRY {
     const uint8_t *m = *reinterpret_cast<const uint8_t *const *>(base + kManagerPtrRva);
     uint8_t *own = m ? holderAt(base, *reinterpret_cast<const unsigned *>(m + 0x48)) : nullptr;
     uint8_t *rec = own ? reinterpret_cast<RecordFn>(base + kRecordRva)(*reinterpret_cast<const unsigned *>(own + 0x9C)) : nullptr;
@@ -231,7 +233,7 @@ bool rebuild(uintptr_t base) { // SEH only
     rec[0x59] |= 2;
     reinterpret_cast<RebuildFn>(base + kRebuildRva)(own);
     return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -256,14 +258,14 @@ std::string chainText(uintptr_t base) {
   return b;
 }
 
-void beginDetour(int32_t *manager) {
+GAME_ABI void beginDetour(int32_t *manager) {
   if (!g_asked.exchange(false)) return g_begin(manager); // Photo Studio's own
   *manager = 0;
   g_presets(manager);
   g_live.store(true);
 }
 
-bool isPhotoDetour(int state) {
+GAME_ABI bool isPhotoDetour(int state) {
   if (state == 2) return true;
   if (g_live.load(std::memory_order_relaxed) && reinterpret_cast<uintptr_t>(_ReturnAddress()) == g_litBack) return true;
   if (!g_lamp.load(std::memory_order_relaxed) || reinterpret_cast<uintptr_t>(_ReturnAddress()) != g_lampBack) return false;
@@ -283,7 +285,7 @@ void hookLamp(const vise_host_api_v1 *host, uintptr_t base) {
     d.original = reinterpret_cast<void **>(&g_isPhoto);
     d.expected = kIsPhotoBytes;
     d.expected_len = sizeof(kIsPhotoBytes);
-    st = host->register_hook(host->ctx, &d, &g_lampHook);
+    st = placeHook(host, &d, &g_lampHook);
   }
   g_lampReady = st == VISE_OK;
   if (!g_lampReady) game::log("lights: the game's lamp can't be shown (%s)", vise_status_name(st));
@@ -300,7 +302,7 @@ bool ready() {
   const vise_host_api_v1 *host = viseHost();
   const uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
   vise_status_t st = VISE_ERR_UNAVAILABLE;
-  if (host && host->abi_minor >= 6 && host->register_hook && base && same(base + kPresetsRva, kPresetsBytes)) {
+  if (canHook(host) && base && same(base + kPresetsRva, kPresetsBytes)) {
     g_presets = reinterpret_cast<ManagerFn>(base + kPresetsRva);
     vise_hook_desc_v1 d{};
     d.size = sizeof(d);
@@ -309,7 +311,7 @@ bool ready() {
     d.original = reinterpret_cast<void **>(&g_begin);
     d.expected = kBeginBytes;
     d.expected_len = sizeof(kBeginBytes);
-    st = host->register_hook(host->ctx, &d, &g_hook);
+    st = placeHook(host, &d, &g_hook);
   }
   g_installed = st == VISE_OK;
   if (g_installed) {

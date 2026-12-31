@@ -1,5 +1,7 @@
 // ViceEditor - full-skeleton pose capture and playback (see posehook.h).
 #include "posehook.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "facehook.h"
 #include "game.h"
 #include "posematch.h"
@@ -57,11 +59,11 @@ struct ChannelRecord {
 #pragma pack(pop)
 static_assert(sizeof(ChannelRecord) == 12, "12-byte record");
 
-using FkFn = void (*)(void *state, float *frame, const ChannelRecord *records);
-using PedFromHandleFn = void *(*)(const uint64_t *handle16);
-using PedSkeletonOfFn = void *(*)(void *ped);
-using ClothFn = uint64_t (*)(uint8_t *job);
-using RecordsOfFn = uint8_t *const *(*)(uint8_t *component);
+using FkFn = void (GAME_ABI *)(void *state, float *frame, const ChannelRecord *records);
+using PedFromHandleFn = void *(GAME_ABI *)(const uint64_t *handle16);
+using PedSkeletonOfFn = void *(GAME_ABI *)(void *ped);
+using ClothFn = uint64_t (GAME_ABI *)(uint8_t *job);
+using RecordsOfFn = uint8_t *const *(GAME_ABI *)(uint8_t *component);
 
 FkFn g_original = nullptr;
 PedFromHandleFn g_pedFromHandle = nullptr;
@@ -110,9 +112,9 @@ std::atomic<uint32_t> g_scaled{0}, g_scaleMoves{0}; // bones that aren't at full
 std::atomic<uint32_t> g_maxGroups{0}, g_maxBones{0}; // fast path: nothing watched or driven
 
 bool startsWith(uintptr_t addr, const uint8_t *bytes, size_t n) {
-  __try {
+  VE_TRY {
     return memcmp(reinterpret_cast<const void *>(addr), bytes, n) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -282,7 +284,7 @@ void copyIn(Slot &s, float *frame, const ChannelRecord *rec, const uint8_t *stat
 
 // SEH-only body (no C++ objects with destructors in here).
 void apply(void *state, float *frame, const ChannelRecord *records) {
-  __try {
+  VE_TRY {
     const auto key = reinterpret_cast<uint64_t>(state);
     for (Slot &s : g_slots) {
       int mode = s.mode.load(std::memory_order_acquire);
@@ -298,12 +300,12 @@ void apply(void *state, float *frame, const ChannelRecord *records) {
       else copyIn(s, frame, records, static_cast<const uint8_t *>(state), kMaxFrameFloats, false);
       return;
     }
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     g_disabled.store(true);
   }
 }
 
-void detour(void *state, float *frame, const ChannelRecord *records) {
+GAME_ABI void detour(void *state, float *frame, const ChannelRecord *records) {
   if (g_used.load(std::memory_order_acquire) > 0 && !g_disabled.load(std::memory_order_relaxed) && state &&
       frame && records)
   {
@@ -317,7 +319,7 @@ template <class T> T at(const uint8_t *p, size_t off) { return *reinterpret_cast
 
 // SEH-only body, like apply().
 void feedCloth(uint8_t *job) {
-  __try {
+  VE_TRY {
     float *frame = at<float *>(job, 0x28);
     const uint8_t *layout = at<const uint8_t *>(job, 0x30);
     uint8_t *component = at<uint8_t *>(job, 0x38);
@@ -344,14 +346,14 @@ void feedCloth(uint8_t *job) {
       g_clothFed.fetch_add(1, std::memory_order_relaxed);
       return;
     }
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     g_clothOff.store(true);
   }
 }
 
 std::atomic<void (*)(uint8_t *)> g_tap{nullptr};
 
-uint64_t clothDetour(uint8_t *job) {
+GAME_ABI uint64_t clothDetour(uint8_t *job) {
   if (auto tap = g_tap.load(std::memory_order_acquire); tap && job) tap(job);
   if (job) face::onCloth(job);
   if (job && g_used.load(std::memory_order_acquire) > 0 && !g_disabled.load(std::memory_order_relaxed) &&
@@ -361,20 +363,20 @@ uint64_t clothDetour(uint8_t *job) {
 }
 
 int groupsOf(uint64_t state) {
-  __try {
+  VE_TRY {
     return int(*reinterpret_cast<const uint32_t *>(state + kGroupCountOffset));
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return 0;
   }
 }
 
 uint64_t resolve(const uint64_t handle[2]) {
-  __try {
+  VE_TRY {
     void *ped = g_pedFromHandle(handle);
     if (!ped) return 0;
     void *state = g_skeletonOf(ped);
     return reinterpret_cast<uint64_t>(state);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return 0;
   }
 }
@@ -422,7 +424,7 @@ bool install() {
   g_tried = true;
   const vise_host_api_v1 *host = viseHost();
   uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
-  if (!host || host->abi_minor < 6 || !host->register_hook || !base) {
+  if (!canHook(host) || !base) {
     hostLog("pose: no hook support (VISE 1.6+ and the 1.0.2.1 game image are needed); poses off");
     return false;
   }
@@ -441,7 +443,7 @@ bool install() {
   d.original = reinterpret_cast<void **>(&g_original);
   d.expected = kFkPrologue;
   d.expected_len = sizeof(kFkPrologue);
-  vise_status_t st = host->register_hook(host->ctx, &d, &g_hook);
+  vise_status_t st = placeHook(host, &d, &g_hook);
   if (st != VISE_OK) {
     // ALREADY_REGISTERED: another plugin (or VISE's own vise.anim_pose service,
     // once a Luau script uses it) owns the pass. Ghosts still move, unposed.
@@ -464,7 +466,7 @@ bool install() {
   c.original = reinterpret_cast<void **>(&g_clothOriginal);
   c.expected = kClothPrologue;
   c.expected_len = sizeof(kClothPrologue);
-  st = host->register_hook(host->ctx, &c, &g_clothHook);
+  st = placeHook(host, &c, &g_clothHook);
   hostLog("pose: cloth job %s%s", st == VISE_OK ? "hooked" : "hook refused: ", st == VISE_OK ? "" : vise_status_name(st));
   return true;
 }
@@ -481,7 +483,7 @@ uint64_t stateOf(const Entity &ped) {
 namespace {
 // SEH only.
 bool readArms(const uint8_t *state, uint32_t *key, arms::Skeleton *out) {
-  __try {
+  VE_TRY {
     const uint32_t groups = *reinterpret_cast<const uint32_t *>(state + kGroupCountOffset);
     if (!groups || groups > kMaxGroups) return false;
     static PoseGroup s_groups[kMaxGroups]; // script thread only
@@ -513,7 +515,7 @@ bool readArms(const uint8_t *state, uint32_t *key, arms::Skeleton *out) {
         for (int &b : a.bone) b = -1;
     }
     return false;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }

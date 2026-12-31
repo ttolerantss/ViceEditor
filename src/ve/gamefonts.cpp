@@ -3,6 +3,10 @@
 #include "paths.h"
 
 #include <windows.h>
+#ifndef _WIN32
+#include "linux/platform.h"
+#include <unistd.h>
+#endif
 #include <psapi.h>
 
 #include <algorithm>
@@ -657,6 +661,7 @@ bool hasRpf(const std::wstring &dir) {
   return !dir.empty() && GetFileAttributesW((dir + L"\\data.rpf").c_str()) != INVALID_FILE_ATTRIBUTES;
 }
 
+#ifdef _WIN32
 // "\Device\HarddiskVolume3\x\y" -> "G:\x\y".
 std::wstring dosPath(const std::wstring &dev) {
   wchar_t drive[3] = L"A:", target[512];
@@ -670,6 +675,7 @@ std::wstring dosPath(const std::wstring &dev) {
   return L"";
 }
 
+#endif
 std::wstring wide(const std::string &s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
   std::wstring w(size_t(n > 0 ? n - 1 : 0), L'\0');
@@ -677,6 +683,7 @@ std::wstring wide(const std::string &s) {
   return w;
 }
 
+#ifdef _WIN32
 // "gameDir" of a launcher's settings, or "".
 std::wstring recordedFolder(const std::wstring &cfg) {
   HANDLE h = CreateFileW(cfg.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -737,6 +744,41 @@ std::wstring gameFolder() {
   if (GetModuleFileNameW(nullptr, buf, 1024)) return dirOf(buf);
   return L"";
 }
+
+#else
+// The game's folder: the ini's, a launcher's word for it, where the game's files are
+// mapped or open from, or the folder it was started in.
+std::wstring gameFolder() {
+  const std::string ini = paths::iniString("GameFolder", "");
+  if (!ini.empty()) return wide(ini);
+  std::vector<std::string> dirs;
+  if (std::string d = lnx::titleDir(); !d.empty()) dirs.push_back(d);
+  for (const char *v : {"LARP_GAME_DIR", "VISE_ROOT_DIR"})
+    if (const char *d = getenv(v)) dirs.push_back(d);
+  auto add = [&](std::string file) {
+    const size_t slash = file.rfind('/');
+    if (slash != std::string::npos && slash) dirs.push_back(file.substr(0, slash));
+  };
+  if (FILE *f = fopen("/proc/self/maps", "r")) {
+    char line[4600];
+    while (fgets(line, sizeof(line), f))
+      if (strcasestr(line, "game_scarlett_master.exe"))
+        if (char *p = strchr(line, '/')) add(p);
+    fclose(f);
+  }
+  char to[4096];
+  for (int fd = 0; fd < 1024; ++fd) { // it has its own data open
+    const ssize_t n = readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), to, sizeof(to) - 1);
+    if (n > 4 && strncasecmp(to + n - 4, ".rpf", 4) == 0) add(std::string(to, size_t(n)));
+  }
+  if (getcwd(to, sizeof(to))) dirs.push_back(to);
+  const ssize_t n = readlink("/proc/self/exe", to, sizeof(to) - 1);
+  if (n > 0) add(std::string(to, size_t(n)));
+  for (const std::string &d : dirs)
+    if (hasRpf(wide(d))) return wide(d);
+  return L"";
+}
+#endif
 
 // The font library as a run of zlib chunks (each inflating to 64 KiB but the
 // last) at 16-byte alignment, starting at `offset` in data.rpf.

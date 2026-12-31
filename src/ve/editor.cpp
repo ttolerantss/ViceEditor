@@ -44,6 +44,9 @@
 #include <functional>
 #include <string>
 #include <vector>
+#ifndef _WIN32
+#include "linux/platform.h"
+#endif
 
 namespace ve::editor {
 namespace {
@@ -1271,6 +1274,27 @@ Keyframe *keyHere() {
   int i = keyAt(*pc, g_t, 0.04f);
   return i >= 0 ? &pc->keys[size_t(i)] : nullptr;
 }
+// The keyframe at the playhead was changed in the menu: look through it, as playing will.
+void showKey(const Keyframe &k) {
+  camtrack::Pose p;
+  if (!camtrack::resolveKey(k, g_t, p)) return;
+  g_rollOf = nullptr;
+  session::setCamera(p);
+}
+// Its place is kept in its mode's own terms (in the world, or from the target), so another
+// mode needs it worked out anew: only the mode was changed, and a place in the world became
+// an offset of hundreds of metres from the car, seen only once it played.
+void setKeyMode(Keyframe &k, CamMode mode) {
+  static Keyframe s_made; // Chase has a view of its own: going on past it brings the one before back
+  static camtrack::Pose s_view;
+  static bool s_have = false;
+  const bool same = s_have && s_made.t == k.t && s_made.mode == k.mode && s_made.target == k.target && s_made.s.roll == k.s.roll &&
+                    !memcmp(s_made.pos, k.pos, sizeof(k.pos)) && !memcmp(s_made.rot, k.rot, sizeof(k.rot));
+  if (!same) s_have = camtrack::resolveKey(k, g_t, s_view);
+  k = camtrack::inMode(k, s_view, mode, g_t);
+  s_made = k;
+  showKey(k);
+}
 Settings &settingsHere() { // the keyframe's at the playhead, else the clip's own
   if (Keyframe *k = keyHere()) return k->s;
   return lookHere();
@@ -1459,8 +1483,10 @@ std::vector<Row> rowsFor(int tab) {
       }
       r.value = [] { return std::string(camModeName(keyHere() ? keyHere()->mode : g_newMode)); };
       r.adjust = [](int d) {
-        CamMode &m = keyHere() ? keyHere()->mode : g_newMode;
-        m = CamMode((int(m) + d + int(CamMode::Count)) % int(CamMode::Count));
+        Keyframe *k = keyHere();
+        const CamMode to = CamMode((int(k ? k->mode : g_newMode) + d + int(CamMode::Count)) % int(CamMode::Count));
+        if (k) setKeyMode(*k, to);
+        else g_newMode = to;
       };
       rows.push_back(r);
     }
@@ -1472,6 +1498,7 @@ std::vector<Row> rowsFor(int tab) {
       r.adjust = [](int d) {
         int &t = keyHere() ? keyHere()->target : g_newTarget;
         t = cycleTarget(t, d);
+        if (keyHere() && keyHere()->mode != CamMode::Free) showKey(*keyHere());
       };
       rows.push_back(r);
     }
@@ -2439,6 +2466,9 @@ void dropClip() {
 
 void drawPointer() {
   if (!g_ptr.on || !g_ptr.seen) return;
+#ifndef _WIN32
+  if (!lnx::drawsPointer()) return;
+#endif
   for (int pass = 0; pass < 2; ++pass) { // ink edge, then white
     float o = pass ? 0.f : 1.5f;
     for (int i = 0; i < 20; ++i)

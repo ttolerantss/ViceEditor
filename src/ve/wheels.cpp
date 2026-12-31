@@ -1,5 +1,7 @@
 // ViceEditor - turning a replayed car's wheels (see wheels.h).
 #include "wheels.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "game.h"
 #include "paths.h"
 
@@ -20,16 +22,16 @@ constexpr uint8_t kWheelsOfBytes[16] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00
 constexpr size_t kComponentId = 0x9C, kWheelCount = 0x94, kWheelArray = 0x98, kWheelState = 0x1188, kWheelAngle = 0x1280,
                  kWheelRadius = 0x1290, kWheelWidth = 0x1298, kStateSpin = 0x14, kSpring = 0x1180, kSpringTravel = 0x30, kSpringUp = 0x80, kTouching = 0xA0;
 
-using VehicleFromHandleFn = uint8_t *(*)(const uint64_t *handle16);
-using WheelsOfFn = uint8_t *(*)(uint32_t id);
+using VehicleFromHandleFn = uint8_t *(GAME_ABI *)(const uint64_t *handle16);
+using WheelsOfFn = uint8_t *(GAME_ABI *)(uint32_t id);
 VehicleFromHandleFn g_vehicleOf = nullptr;
 WheelsOfFn g_wheelsOf = nullptr;
 bool g_tried = false, g_off = false;
 
 bool same(uintptr_t at, const uint8_t *bytes) {
-  __try {
+  VE_TRY {
     return memcmp(reinterpret_cast<const void *>(at), bytes, 16) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -52,7 +54,7 @@ struct Seen { int count = 0, set = 0; float radius = 0, angle = 0, spin = 0; };
 
 // SEH only: no objects with destructors in here. -1 = fault.
 int apply(const uint64_t *handle, float travel, float speed, Seen *seen) {
-  __try {
+  VE_TRY {
     uint8_t *veh = g_vehicleOf(handle);
     if (!veh) return 0;
     uint8_t *w = g_wheelsOf(*reinterpret_cast<uint32_t *>(veh + kComponentId));
@@ -79,14 +81,14 @@ int apply(const uint64_t *handle, float travel, float speed, Seen *seen) {
       ++seen->set;
     }
     return seen->set;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
 
 // Reads (angle null) or writes each wheel. SEH only. Wheels handled, -1 = fault.
 int each(const uint64_t *handle, const float *angle, float *spin) {
-  __try {
+  VE_TRY {
     uint8_t *veh = g_vehicleOf(handle);
     if (!veh) return 0;
     uint8_t *w = g_wheelsOf(*reinterpret_cast<uint32_t *>(veh + kComponentId));
@@ -111,14 +113,14 @@ int each(const uint64_t *handle, const float *angle, float *spin) {
       ++done;
     }
     return done;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
 struct SpringSeen { int wheels = 0; float up = 0, travel = 0; int touching = 0; };
 // Reads (want null) or writes. SEH only. Wheels handled, -1 = fault.
 int springs(const uint64_t *handle, const Springs *want, Springs *out, SpringSeen *seen) {
-  __try {
+  VE_TRY {
     uint8_t *veh = g_vehicleOf(handle);
     uint8_t *w = veh ? g_wheelsOf(*reinterpret_cast<uint32_t *>(veh + kComponentId)) : nullptr;
     if (!w) return 0;
@@ -140,7 +142,7 @@ int springs(const uint64_t *handle, const Springs *want, Springs *out, SpringSee
       ++done;
     }
     return done;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
@@ -156,14 +158,14 @@ int springsOf(const Entity &vehicle, const Springs *want, Springs *out, SpringSe
   return r;
 }
 float sizeOf(const uint64_t *handle, size_t field) {
-  __try {
+  VE_TRY {
     uint8_t *veh = g_vehicleOf(handle);
     uint8_t *w = veh ? g_wheelsOf(*reinterpret_cast<uint32_t *>(veh + kComponentId)) : nullptr;
     uint8_t **list = w && *reinterpret_cast<int *>(w + kWheelCount) > 0 ? *reinterpret_cast<uint8_t ***>(w + kWheelArray) : nullptr;
     if (!list || !list[0]) return 0.f;
     const float r = *reinterpret_cast<float *>(list[0] + field);
     return r > 0.05f && r < 3.0f ? r : 0.f;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return 0.f;
   }
 }

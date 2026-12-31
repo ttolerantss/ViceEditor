@@ -4,6 +4,8 @@
 // car's model to a kind of tire, and a lookup by tire, group and wetness gives
 // the record in dust.h. Only reads; each function is checked by its bytes first.
 #include "ground.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "game.h"
 #include "nat.h"
 #include "paths.h"
@@ -27,26 +29,26 @@ constexpr size_t kMaterialName = 0x18, kMaterialGroup = 0x40;
 constexpr size_t kLooksEffects = 0x14;
 constexpr int kDry = 0, kWet = 2; // 1 and 3: on the rim
 
-using PtrOfPtr = uint8_t *(*)(const void *);
-using PtrOfKey = uint8_t *(*)(uint32_t);
-using RecordFor = uint8_t *(*)(uint32_t tire, int state, uint32_t group);
-using FloatOf = float (*)();
+using PtrOfPtr = uint8_t *(GAME_ABI *)(const void *);
+using PtrOfKey = uint8_t *(GAME_ABI *)(uint32_t);
+using RecordFor = uint8_t *(GAME_ABI *)(uint32_t tire, int state, uint32_t group);
+using FloatOf = float (GAME_ABI *)();
 
 uintptr_t g_base = 0;
 bool g_tried = false, g_off = false;
 std::unordered_map<uint32_t, uint32_t> g_groups; // material -> group
 
 bool same(uintptr_t at, const uint8_t *bytes) {
-  __try {
+  VE_TRY {
     return memcmp(reinterpret_cast<const void *>(at), bytes, 16) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
 
 // SEH only. The i-th material's name (hashed) and group. 1, 0 = no such entry, -1 = fault.
 int materialAt(uint32_t i, uint32_t *count, uint32_t *name, uint32_t *group) {
-  __try {
+  VE_TRY {
     const uint8_t *t = *reinterpret_cast<uint8_t **>(g_base + kMaterialsRva);
     if (!t) return 0;
     const uint32_t n = *reinterpret_cast<const uint32_t *>(t + 0x18), stride = *reinterpret_cast<const uint32_t *>(t + 0x1C);
@@ -59,7 +61,7 @@ int materialAt(uint32_t i, uint32_t *count, uint32_t *name, uint32_t *group) {
     *name = s && *s ? nat::joaat(s) : 0;
     *group = *reinterpret_cast<const uint32_t *>(e + kMaterialGroup);
     return 1;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
@@ -90,7 +92,7 @@ bool ready() {
 struct Tire { uint32_t kind = 0; float range = 1.f, slip = 1.f, roll = 1.f; };
 // SEH only. 1, 0 = the model has none, -1 = fault.
 int tireOf(const uint64_t *handle, Tire *out) {
-  __try {
+  VE_TRY {
     const uint8_t *veh = reinterpret_cast<PtrOfPtr>(g_base + kVehicleFromHandle.rva)(handle);
     // It wants the vehicle itself: its model info (+0x20) and its variation (+0x9C).
     const uint8_t *looks = veh ? reinterpret_cast<PtrOfPtr>(g_base + kLooksOf.rva)(veh) : nullptr;
@@ -102,25 +104,25 @@ int tireOf(const uint64_t *handle, Tire *out) {
     out->slip = *reinterpret_cast<const float *>(tire + 0x08);
     out->roll = *reinterpret_cast<const float *>(tire + 0x0C);
     return 1;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
 // SEH only. As above.
 int recordOf(uint32_t tire, int state, uint32_t group, uint8_t *out) {
-  __try {
+  VE_TRY {
     const uint8_t *r = reinterpret_cast<RecordFor>(g_base + kRecordFor.rva)(tire, state, group);
     if (!r) return 0;
     memcpy(out, r, dust::kRecord);
     return 1;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
 float wetness() {
-  __try {
+  VE_TRY {
     return reinterpret_cast<FloatOf>(g_base + kWetness.rva)();
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1.f;
   }
 }

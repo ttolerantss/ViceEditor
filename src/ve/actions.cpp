@@ -1,5 +1,7 @@
 // ViceEditor - keeping the game's actions from the player (see actions.h).
 #include "actions.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "game.h"
 #include "nat.h"
 #include "paths.h"
@@ -18,11 +20,11 @@ uint32_t g_all[kMost];
 int g_count = 0;
 
 int read(uintptr_t base) { // SEH only. -1 = fault, -2 = another build
-  __try {
+  VE_TRY {
     if (memcmp(reinterpret_cast<const void *>(base + kPadRva), kPadBytes, sizeof(kPadBytes)) != 0) return -2;
-    const uint8_t *pad = reinterpret_cast<const uint8_t *(*)(int)>(base + kPadRva)(0);
+    const uint8_t *pad = reinterpret_cast<const uint8_t *(GAME_ABI *)(int)>(base + kPadRva)(0);
     return pad ? collect(pad + kTable, g_all, kMost) : 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }

@@ -9,6 +9,7 @@
 // The addresses are taken from the handlers' own call instructions, so the driver stays off on any build where the
 // handlers look different.
 #include "camdrive.h"
+#include "gameabi.h"
 #include "game.h"
 
 #include <windows.h>
@@ -24,10 +25,10 @@ namespace camdrive {
 bool g_Enabled = true;
 
 namespace {
-using LockFn = void (*)(void *);
-using CoordFn = void (*)(int, const float *, bool);
-using RotFn = void (*)(int, const float *, int, bool);
-using FovFn = void (*)(int, float);
+using LockFn = void (GAME_ABI *)(void *);
+using CoordFn = void (GAME_ABI *)(int, const float *, bool);
+using RotFn = void (GAME_ABI *)(int, const float *, int, bool);
+using FovFn = void (GAME_ABI *)(int, float);
 
 struct Game {
   LockFn lock = nullptr, unlock = nullptr;
@@ -174,6 +175,12 @@ void driveLoop() {
 }
 
 void ensureThread() {
+#ifndef _WIN32
+  // Not on Linux. The game tells who holds a lock by its own thread-local data (gs), which a thread of ours
+  // inherits from the script thread that starts it: to the game they are one thread, the lock keeps neither
+  // out, and its list of cameras breaks (a crash, 12-30). The script loop sets the camera on every tick anyway.
+  return;
+#endif
   if (!g_checked) {
     g_checked = true;
     findGame();

@@ -453,6 +453,24 @@ camtrack::Pose show(float t, bool playing, bool freeCam) {
     pose.s.fov = g_CamFOV;
     pose.s.roll = r;
   }
+  // Now and then while it plays: where the camera should have been, and where the game drew it from.
+  static Vector3 s_asked{};
+  static bool s_was = false;
+  static ULONGLONG s_sayAt = 0;
+  static int s_said = 0;
+  if (playing && s_was && !g_hold && s_said < 60 && GetTickCount64() >= s_sayAt) {
+    s_sayAt = GetTickCount64() + 500;
+    ++s_said;
+    const int on = boundTo(pc, t, keyed);
+    const Vector3 r = CAM::GET_FINAL_RENDERED_CAM_COORD();
+    Vector3 tp{};
+    float th = 0;
+    if (on >= 0) replay::targetPose(uint32_t(on), t, tp, th);
+    game::log("camera: playing t %.2f, %s, with %d at %.1f %.1f %.1f; asked %.1f %.1f %.1f, drawn from %.1f %.1f %.1f", t,
+              keyed ? "keyframes" : "no keyframes", on, tp.x, tp.y, tp.z, s_asked.x, s_asked.y, s_asked.z, r.x, r.y, r.z);
+  }
+  s_asked = pose.pos;
+  s_was = playing;
   nat::focusAt(pose.pos); // stream the world around the camera wherever it is
   effects::apply(pose.s, FreeCam_Handle());
   camtrack::drawLights(pc, t, pose);

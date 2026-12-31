@@ -58,3 +58,13 @@ https://github.com/crosire/reshade
 Dear ImGui headers (external/imgui), v1.91.9b
 Copyright (c) 2014-2025 Omar Cornut
 MIT License - https://github.com/ocornut/imgui
+
+--------------------------------------------------------------------------------
+stb_image, stb_image_write, stb_truetype (external/stb), Linux build only
+Copyright (c) 2017 Sean Barrett
+MIT License (external/stb/LICENSE) - https://github.com/nothings/stb
+
+--------------------------------------------------------------------------------
+PengVIn mod API header (external/pengvin/pengvin_mod.h), Linux build only
+Copyright (c) 2026 PengVIn contributors
+MIT License (in the file itself)

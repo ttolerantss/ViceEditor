@@ -1,5 +1,7 @@
 // ViceEditor - reading and writing faces in the game (see facehook.h).
 #include "facehook.h"
+#include "gameabi.h"
+#include "seh.h"
 #include "facetrack.h"
 #include "game.h"
 #include "paths.h"
@@ -23,14 +25,14 @@ static_assert(kMax == kMostIds, "a face fits");
 // The job around the pose pass: +0x28 frame, +0x30 pose state, +0x40 component + 0xB0.
 constexpr uint64_t kPoseJobRva = 0x048AB3F0u;
 constexpr uint8_t kPoseJobBytes[16] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0x41, 0x40, 0x48};
-using PoseJobFn = uint64_t (*)(uint8_t *job);
+using PoseJobFn = uint64_t (GAME_ABI *)(uint8_t *job);
 PoseJobFn g_poseJob = nullptr;
 vise_handle_t g_poseJobHook{};
 // The step that shapes a close-up face from its frame, just before it is drawn (one call per
 // set of shapes): the thing whose face it is, and the frame {numbers, layout}; no frame: at rest.
 constexpr uint64_t kShapeRva = 0x0001C990u;
 constexpr uint8_t kShapeBytes[16] = {0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xE8};
-using ShapeFn = uint64_t (*)(uint64_t, const uint8_t *thing, const uint8_t *frame, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
+using ShapeFn = uint64_t (GAME_ABI *)(uint64_t, const uint8_t *thing, const uint8_t *frame, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
 ShapeFn g_shape = nullptr;
 vise_handle_t g_shapeHook{};
 enum Step { Cloth = 0, Pose = 1, Shape = 2, kSteps = 3 };
@@ -86,7 +88,7 @@ void mapTo(Slot &s, int step) {
 
 // SEH-only body: no destructors in here. The slot is taken.
 void atFrame(Slot &s, float *frame, const uint8_t *layout, int step) {
-  __try {
+  VE_TRY {
     const uint64_t sig = facetrack::signature(layout);
     if (!s.known[step] || sig != s.signature[step]) {
       s.count[step] = facetrack::find(layout, s.tracks[step]);
@@ -123,7 +125,7 @@ void atFrame(Slot &s, float *frame, const uint8_t *layout, int step) {
       }
     }
     g_written[step].fetch_add(1, std::memory_order_relaxed);
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     g_fault[step].store(true);
   }
 }
@@ -142,7 +144,7 @@ template <class T> T at(const uint8_t *p, size_t off) { return *reinterpret_cast
 
 struct Found { uint64_t state; float *frame; const uint8_t *layout; };
 bool fromCloth(const uint8_t *job, Found *o) {
-  __try {
+  VE_TRY {
     o->frame = at<float *>(job, 0x28);
     o->layout = at<const uint8_t *>(job, 0x30);
     const uint8_t *component = at<const uint8_t *>(job, 0x38);
@@ -150,13 +152,13 @@ bool fromCloth(const uint8_t *job, Found *o) {
     const uint8_t *b = a ? at<const uint8_t *>(a, 0x80) : nullptr;
     o->state = b ? at<uint64_t>(b, 0x40) : 0;
     return o->frame && o->layout && o->state;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     g_fault[Cloth].store(true);
     return false;
   }
 }
 bool fromPose(const uint8_t *job, Found *o) {
-  __try {
+  VE_TRY {
     o->frame = at<float *>(job, 0x28);
     o->state = at<uint64_t>(job, 0x30);
     const uint8_t *inside = at<const uint8_t *>(job, 0x40);
@@ -168,13 +170,13 @@ bool fromPose(const uint8_t *job, Found *o) {
     const uint8_t *a = at<const uint8_t *>(component, 0x98), *b = a ? at<const uint8_t *>(a, 0x80) : nullptr;
     o->layout = component + 8;
     return b && at<uint64_t>(b, 0x40) == o->state;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     g_fault[Pose].store(true);
     return false;
   }
 }
 
-uint64_t poseJobDetour(uint8_t *job) {
+GAME_ABI uint64_t poseJobDetour(uint8_t *job) {
   if (auto tap = g_tap.load(std::memory_order_acquire); tap && job) tap(job);
   if (job && g_bound.load(std::memory_order_acquire) > 0 && !g_fault[Pose].load(std::memory_order_relaxed)) {
     Found o{};
@@ -184,7 +186,7 @@ uint64_t poseJobDetour(uint8_t *job) {
 }
 
 bool fromShape(const uint8_t *thing, const uint8_t *frame, Found *o) {
-  __try {
+  VE_TRY {
     const uint8_t *b = thing ? at<const uint8_t *>(thing, 0x80) : nullptr;
     o->state = b ? at<uint64_t>(b, 0x40) : 0;
     if (!o->state) return false;
@@ -198,12 +200,12 @@ bool fromShape(const uint8_t *thing, const uint8_t *frame, Found *o) {
     o->frame = at<float *>(frame, 0);
     o->layout = at<const uint8_t *>(frame, 8);
     return o->frame && o->layout;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     g_fault[Shape].store(true);
     return false;
   }
 }
-uint64_t shapeDetour(uint64_t a, const uint8_t *thing, const uint8_t *frame, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
+GAME_ABI uint64_t shapeDetour(uint64_t a, const uint8_t *thing, const uint8_t *frame, uint64_t d, uint64_t e, uint64_t f, uint64_t g, uint64_t h) {
   if (g_bound.load(std::memory_order_acquire) > 0 && !g_fault[Shape].load(std::memory_order_relaxed)) {
     Found o{};
     if (fromShape(thing, frame, &o)) atState(o.state, o.frame, o.layout, Shape);
@@ -212,9 +214,9 @@ uint64_t shapeDetour(uint64_t a, const uint8_t *thing, const uint8_t *frame, uin
 }
 
 bool same(uintptr_t where, const uint8_t *bytes, size_t n) {
-  __try {
+  VE_TRY {
     return memcmp(reinterpret_cast<const void *>(where), bytes, n) == 0;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  } VE_EXCEPT(EXCEPTION_EXECUTE_HANDLER) {
     return false;
   }
 }
@@ -233,7 +235,7 @@ bool playing() {
 static bool hook(uint64_t rva, const uint8_t (&bytes)[16], void *detour, void **original, vise_handle_t *handle, const char *what) {
   const vise_host_api_v1 *host = viseHost();
   const uintptr_t base = reinterpret_cast<uintptr_t>(getGameBase());
-  if (!host || host->abi_minor < 6 || !host->register_hook || !base || !same(base + rva, bytes, 16)) {
+  if (!canHook(host) || !base || !same(base + rva, bytes, 16)) {
     game::log("faces: the %s step isn't where it should be; the others are used", what);
     return false;
   }
@@ -244,7 +246,7 @@ static bool hook(uint64_t rva, const uint8_t (&bytes)[16], void *detour, void **
   d.original = original;
   d.expected = bytes;
   d.expected_len = sizeof(bytes);
-  const vise_status_t st = host->register_hook(host->ctx, &d, handle);
+  const vise_status_t st = placeHook(host, &d, handle);
   game::log("faces: %s step %s", what, st == VISE_OK ? "hooked" : vise_status_name(st));
   return st == VISE_OK;
 }
