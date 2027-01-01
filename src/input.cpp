@@ -309,6 +309,49 @@ void hookSdlPad() {
   game::log("input: the runner's SDL pad reads are watched (pad blocking)%s", detoured(0) || detoured(1) ? "; another mod sits in front of them" : "");
 }
 
+// WingVIn opens PlayStation pads in SDL3 even when XInput has no controllers.
+// Borrow only already-open pads, with SDL's lock held against disconnection.
+bool readWingPad(VhPad &out) {
+  HMODULE sdl = GetModuleHandleW(L"SDL3.dll");
+  if (!sdl) return false;
+  static auto list = reinterpret_cast<UINT *(*)(int *)>(GetProcAddress(sdl, "SDL_GetGamepads"));
+  static auto padFor = reinterpret_cast<void *(*)(UINT)>(GetProcAddress(sdl, "SDL_GetGamepadFromID"));
+  static auto release = reinterpret_cast<void (*)(void *)>(GetProcAddress(sdl, "SDL_free"));
+  static auto lock = reinterpret_cast<void (*)()>(GetProcAddress(sdl, "SDL_LockJoysticks"));
+  static auto unlock = reinterpret_cast<void (*)()>(GetProcAddress(sdl, "SDL_UnlockJoysticks"));
+  static auto button = reinterpret_cast<SdlButton>(GetProcAddress(sdl, "SDL_GetGamepadButton"));
+  static auto stick = reinterpret_cast<SdlAxis>(GetProcAddress(sdl, "SDL_GetGamepadAxis"));
+  if (!list || !padFor || !release || !lock || !unlock || !button || !stick) return false;
+  // SDL south/east/west/north, back/guide/start, sticks, shoulders, D-pad.
+  constexpr WORD bits[] = {0x1000, 0x2000, 0x4000, 0x8000, 0x20, 0, 0x10, 0x40, 0x80, 0x100, 0x200, 1, 2, 4, 8};
+  int count = 0;
+  bool found = false;
+  lock();
+  UINT *ids = list(&count);
+  for (int i = 0; ids && i < count; ++i) {
+    void *pad = padFor(ids[i]);
+    if (!pad) continue;
+    found = true;
+    for (int b = 0; b < int(sizeof(bits) / sizeof(bits[0])); ++b)
+      if (button(pad, b)) out.buttons |= bits[b];
+    auto merge = [](SHORT &dst, int value) {
+      if (abs(value) > abs(int(dst))) dst = SHORT(std::min(value, 32767));
+    };
+    merge(out.thumbLX, stick(pad, 0));
+    merge(out.thumbLY, -stick(pad, 1));
+    merge(out.thumbRX, stick(pad, 2));
+    merge(out.thumbRY, -stick(pad, 3));
+    out.leftTrigger = std::max(out.leftTrigger, BYTE(std::max(0, int(stick(pad, 4))) >> 7));
+    out.rightTrigger = std::max(out.rightTrigger, BYTE(std::max(0, int(stick(pad, 5))) >> 7));
+  }
+  release(ids);
+  unlock();
+  static bool last = false;
+  if (found != last) game::log("input: WingVIn SDL gamepad %s", found ? "connected" : "disconnected");
+  last = found;
+  return found;
+}
+
 // ReShade's overlay state comes from reshade_link.cpp (registered there with the official add-on headers).
 unsigned buttonBit(WPARAM wp, const MSLLHOOKSTRUCT *m, bool &down) {
   down = wp == WM_LBUTTONDOWN || wp == WM_RBUTTONDOWN || wp == WM_MBUTTONDOWN || wp == WM_XBUTTONDOWN;
@@ -571,6 +614,7 @@ void beginFrame() {
   VhPad raw{};
   BOOL ok = FALSE;
   ok = readXInput(raw);
+  if (isPengvin() && readWingPad(raw)) ok = TRUE;
   if (!ok && g_getPad) ok = g_getPad(&raw);
   if (ok && foreground()) {
     g_pad.connected = true;
