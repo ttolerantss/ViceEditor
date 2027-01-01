@@ -82,6 +82,7 @@ It doesn't capture video. It records what happened: where everyone was, how they
 ## Requirements
 
 - A legal copy of **GTA VI** (version 1.0.2.1), running on VODKA or [Tequila](https://github.com/recompdev/tequila) with **[VISE](https://github.com/letilav0/VISE) 0.9.5 or later**. Vice Editor uses `register_pause_entry`, `register_hud`, `register_hook` and the game-UI prompt table.
+- **Experimental: WingVIn / PengVIn.** Vice Editor can use WingVIn's SDL 3 gamepad and reads the game directory from `config.toml`. Camera smoothing on a worker thread is disabled, Ride With Target defaults to off, and the editor overlay uses Direct2D's software render target.
 - **On Tequila:** recording, playback and exporting have worked on its Classic version, with a test build of 0.1.5. The finished 0.1.5 hasn't been tried there yet, and 0.1.4 wasn't made for Tequila. Support for Tequila's native version is written but not tested in the game yet.
 - **ffmpeg.exe** for every video format. PNG sequence works without it. Vice Editor doesn't ship ffmpeg: put `ffmpeg.exe` in `ViceEditor\`, put it on PATH, or set `FfmpegPath=` in `ViceEditor.ini`.
 

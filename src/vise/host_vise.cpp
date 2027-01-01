@@ -31,6 +31,7 @@
 #include "ve/hudhide.h"
 #include "ve/paths.h"
 #include "vise.h"
+#include "../runner.h"
 
 void hostLog(const char *fmt, ...);
 
@@ -336,7 +337,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1 *host, vise_plugin_info_v1 *info) {
   overlayStart();
   hostLog("loaded on VISE (ABI %u.%u)", host->abi_major, host->abi_minor);
   // Before the game makes its pipelines: the HUD shaders are only seen being created.
-  if (ve::paths::iniInt("HideHudHook", 1) == 1) {
+  if (ve::paths::iniInt("HideHudHook", isPengvin() ? 0 : 1) == 1) {
     ve::hudhide::install();
     hostLog("%s", ve::hudhide::status().c_str());
   }

@@ -10,6 +10,7 @@
 // handlers look different.
 #include "camdrive.h"
 #include "game.h"
+#include "runner.h"
 
 #include <windows.h>
 #include <atomic>
@@ -174,6 +175,13 @@ void driveLoop() {
 }
 
 void ensureThread() {
+  if (isPengvin()) {
+    if (!g_checked) {
+      g_checked = true;
+      game::log("camdrive: PengVIn/WingVIn runner (1:1 script ticks, guest TLS): off-thread camera driving off");
+    }
+    return;
+  }
   if (!g_checked) {
     g_checked = true;
     findGame();

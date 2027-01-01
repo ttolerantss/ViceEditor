@@ -1,5 +1,6 @@
 // ViceEditor - UI kit (see vui.h).
 #include "vui.h"
+#include "../runner.h"
 #include "lang.h"
 #include "gamefonts.h"
 #include "input.h"
@@ -725,7 +726,7 @@ DWORD WINAPI windowThread(void *) {
     hostLog("ui: Direct2D unavailable, the editor can't show");
     return 0;
   }
-  auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+  auto props = D2D1::RenderTargetProperties(isPengvin() ? D2D1_RENDER_TARGET_TYPE_SOFTWARE : D2D1_RENDER_TARGET_TYPE_DEFAULT,
                                             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
   ID2D1DCRenderTarget *rt = nullptr;
   if (FAILED(d2d->CreateDCRenderTarget(&props, &rt))) {

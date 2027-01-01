@@ -1,6 +1,7 @@
 // ViceEditor - the game's own UI typefaces (see gamefonts.h).
 #include "gamefonts.h"
 #include "paths.h"
+#include "../runner.h"
 
 #include <windows.h>
 #include <psapi.h>
@@ -697,6 +698,40 @@ std::wstring recordedFolder(const std::wstring &cfg) {
   return wide(dir);
 }
 
+// "game = '...'" or "game = \"...\"" in WingVIn's config.toml, or "".
+std::wstring wingvinConfigFolder(const std::wstring &cfg) {
+  HANDLE h = CreateFileW(cfg.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return L"";
+  char text[32768];
+  DWORD got = 0;
+  ReadFile(h, text, sizeof(text) - 1, &got, nullptr);
+  CloseHandle(h);
+  text[got] = 0;
+  for (const char *p = text; *p;) {
+    while (*p == ' ' || *p == '\t') ++p;
+    if (strncmp(p, "game", 4) == 0 && (p[4] == ' ' || p[4] == '\t' || p[4] == '=')) {
+      const char *q = p + 4;
+      while (*q == ' ' || *q == '\t') ++q;
+      if (*q == '=') {
+        ++q;
+        while (*q == ' ' || *q == '\t') ++q;
+        if (*q == '\'' || *q == '"') {
+          const char quote = *q++;
+          std::string dir;
+          for (; *q && *q != quote && *q != '\r' && *q != '\n'; ++q) {
+            if (quote == '"' && *q == '\\' && q[1]) ++q;
+            dir += *q;
+          }
+          if (*q == quote && !dir.empty()) return wide(dir);
+        }
+      }
+    }
+    while (*p && *p != '\n') ++p;
+    if (*p == '\n') ++p;
+  }
+  return L"";
+}
+
 // The game folder. VODKA hosts the game in vodka.exe, so the process's own
 // exe is in VODKA's folder: look for the mapped game image instead.
 std::wstring gameFolder() {
@@ -706,6 +741,12 @@ std::wstring gameFolder() {
   // Tequila tells its game process.
   DWORD n = GetEnvironmentVariableW(L"LARP_GAME_DIR", buf, 1024);
   if (n && n < 1024 && hasRpf(buf)) return buf;
+  // WingVIn records it in config.toml beside WingVIn.exe.
+  if (GetModuleFileNameW(nullptr, buf, 1024)) {
+    std::wstring exeDir = dirOf(buf);
+    std::wstring dir = wingvinConfigFolder(exeDir + L"\\config.toml");
+    if (hasRpf(dir)) return dir;
+  }
   // The launchers record it: %APPDATA%\<launcher>\launcher-config.json, "gameDir".
   n = GetEnvironmentVariableW(L"APPDATA", buf, 1024);
   if (n && n < 1024)
@@ -718,21 +759,26 @@ std::wstring gameFolder() {
       std::wstring d = dirOf(buf);
       if (hasRpf(d)) return d;
     }
-  // Every image mapped in the process, by its backing file.
-  MEMORY_BASIC_INFORMATION mbi;
-  for (uint8_t *a = nullptr; VirtualQuery(a, &mbi, sizeof(mbi)) == sizeof(mbi);
-       a = static_cast<uint8_t *>(mbi.BaseAddress) + mbi.RegionSize) {
-    if (mbi.Type == MEM_IMAGE && mbi.BaseAddress == mbi.AllocationBase &&
-        GetMappedFileNameW(GetCurrentProcess(), mbi.BaseAddress, buf, 1024)) {
-      std::wstring name = buf;
-      size_t slash = name.find_last_of(L"\\");
-      std::wstring file = slash == std::wstring::npos ? name : name.substr(slash + 1);
-      if (_wcsicmp(file.c_str(), L"game_scarlett_master.exe") == 0) {
-        std::wstring d = dirOf(dosPath(name));
-        if (hasRpf(d)) return d;
+  // Every image mapped in the process, by its backing file (skipped on PengVIn,
+  // which maps the Xbox image as MEM_PRIVATE across millions of sparse pages).
+  if (!isPengvin()) {
+    MEMORY_BASIC_INFORMATION mbi;
+    size_t steps = 0;
+    for (uint8_t *a = nullptr; steps < 65536 && VirtualQuery(a, &mbi, sizeof(mbi)) == sizeof(mbi);
+         a = static_cast<uint8_t *>(mbi.BaseAddress) + mbi.RegionSize, ++steps) {
+      if (mbi.Type == MEM_IMAGE && mbi.BaseAddress == mbi.AllocationBase &&
+          GetMappedFileNameW(GetCurrentProcess(), mbi.BaseAddress, buf, 1024)) {
+        std::wstring name = buf;
+        size_t slash = name.find_last_of(L"\\");
+        std::wstring file = slash == std::wstring::npos ? name : name.substr(slash + 1);
+        if (_wcsicmp(file.c_str(), L"game_scarlett_master.exe") == 0) {
+          std::wstring d = dirOf(dosPath(name));
+          if (hasRpf(d)) return d;
+        }
       }
+      uint8_t *next = static_cast<uint8_t *>(mbi.BaseAddress) + mbi.RegionSize;
+      if (next < a || reinterpret_cast<uintptr_t>(next) >= 0x7FFFFFFF0000ull) break;
     }
-    if (static_cast<uint8_t *>(mbi.BaseAddress) + mbi.RegionSize < a) break; // wrapped
   }
   if (GetModuleFileNameW(nullptr, buf, 1024)) return dirOf(buf);
   return L"";

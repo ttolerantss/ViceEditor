@@ -32,6 +32,7 @@
 #include "film.h"
 #include "music.h"
 #include "vui.h"
+#include "../runner.h"
 #include "world.h"
 #include "wrap.h"
 
@@ -215,6 +216,11 @@ void holdWorld(float scale) {
 }
 
 void parkWorld() {
+  // Keep the current view and streaming focus until session::open needs a camera.
+  if (isPengvin()) {
+    nat::timeScale(0.f);
+    return;
+  }
   // De-render: freeze the world, no population, look at the sky behind the menu.
   session::keepClean();
   nat::timeScale(0.0f);

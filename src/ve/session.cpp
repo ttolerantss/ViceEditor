@@ -1,6 +1,7 @@
 // ViceEditor - one clip of a project, staged and shown (see session.h).
 #include "session.h"
 #include "../input.h"
+#include "../runner.h"
 #include "camdrive.h"
 #include "camera.h"
 #include "detail.h"
@@ -304,7 +305,7 @@ static int boundTo(const ProjectClip &pc, float t, bool keyed) {
 // thread went on by a guess of its own: metres apart at speed, and never the
 // same twice. Exports have neither. Hung on the car, the camera goes with it.
 static void ride(int target, bool playing) {
-  static const bool s_on = paths::iniInt("RideWithTarget", 1) == 1;
+  static const bool s_on = paths::iniInt("RideWithTarget", isPengvin() ? 0 : 1) == 1;
   camdrive::setExact(target >= 0);
   if (target < 0 || !playing || g_hold || !s_on) return;
   Entity e = replay::actorOf(uint32_t(target));
